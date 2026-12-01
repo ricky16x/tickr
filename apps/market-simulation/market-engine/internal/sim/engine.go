@@ -293,13 +293,7 @@ func (e *Engine) UpdateInstrument(spec InstrumentSpec) {
 
 // Reset restores all instrument prices and PRNG states to their deterministic initial state.
 func (e *Engine) Reset(newSeed int64) StatusSnapshot {
-	wasRunning := false
-	e.mu.Lock()
-	wasRunning = e.status == StatusRunning
-	e.mu.Unlock()
-	if wasRunning {
-		e.Stop()
-	}
+	e.Stop()
 
 	e.mu.Lock()
 	if newSeed != 0 {

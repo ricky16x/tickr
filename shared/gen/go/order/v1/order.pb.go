@@ -127,6 +127,58 @@ func (OrderType) EnumDescriptor() ([]byte, []int) {
 	return file_order_v1_order_proto_rawDescGZIP(), []int{1}
 }
 
+type TimeInForce int32
+
+const (
+	TimeInForce_TIME_IN_FORCE_UNSPECIFIED TimeInForce = 0
+	TimeInForce_TIME_IN_FORCE_DAY         TimeInForce = 1
+	TimeInForce_TIME_IN_FORCE_GTC         TimeInForce = 2
+	TimeInForce_TIME_IN_FORCE_IOC         TimeInForce = 3
+)
+
+// Enum value maps for TimeInForce.
+var (
+	TimeInForce_name = map[int32]string{
+		0: "TIME_IN_FORCE_UNSPECIFIED",
+		1: "TIME_IN_FORCE_DAY",
+		2: "TIME_IN_FORCE_GTC",
+		3: "TIME_IN_FORCE_IOC",
+	}
+	TimeInForce_value = map[string]int32{
+		"TIME_IN_FORCE_UNSPECIFIED": 0,
+		"TIME_IN_FORCE_DAY":         1,
+		"TIME_IN_FORCE_GTC":         2,
+		"TIME_IN_FORCE_IOC":         3,
+	}
+)
+
+func (x TimeInForce) Enum() *TimeInForce {
+	p := new(TimeInForce)
+	*p = x
+	return p
+}
+
+func (x TimeInForce) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TimeInForce) Descriptor() protoreflect.EnumDescriptor {
+	return file_order_v1_order_proto_enumTypes[2].Descriptor()
+}
+
+func (TimeInForce) Type() protoreflect.EnumType {
+	return &file_order_v1_order_proto_enumTypes[2]
+}
+
+func (x TimeInForce) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TimeInForce.Descriptor instead.
+func (TimeInForce) EnumDescriptor() ([]byte, []int) {
+	return file_order_v1_order_proto_rawDescGZIP(), []int{2}
+}
+
 type SubmitOrderRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
@@ -138,6 +190,10 @@ type SubmitOrderRequest struct {
 	Quantity       int64                  `protobuf:"varint,7,opt,name=quantity,proto3" json:"quantity,omitempty"`
 	LimitPrice     *v1.Money              `protobuf:"bytes,8,opt,name=limit_price,json=limitPrice,proto3" json:"limit_price,omitempty"`
 	StopPrice      *v1.Money              `protobuf:"bytes,9,opt,name=stop_price,json=stopPrice,proto3" json:"stop_price,omitempty"`
+	UserId         string                 `protobuf:"bytes,10,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	TimeInForce    TimeInForce            `protobuf:"varint,11,opt,name=time_in_force,json=timeInForce,proto3,enum=tickr.order.v1.TimeInForce" json:"time_in_force,omitempty"`
+	ExpiresAt      *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	CorrelationId  string                 `protobuf:"bytes,13,opt,name=correlation_id,json=correlationId,proto3" json:"correlation_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -235,13 +291,45 @@ func (x *SubmitOrderRequest) GetStopPrice() *v1.Money {
 	return nil
 }
 
+func (x *SubmitOrderRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *SubmitOrderRequest) GetTimeInForce() TimeInForce {
+	if x != nil {
+		return x.TimeInForce
+	}
+	return TimeInForce_TIME_IN_FORCE_UNSPECIFIED
+}
+
+func (x *SubmitOrderRequest) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *SubmitOrderRequest) GetCorrelationId() string {
+	if x != nil {
+		return x.CorrelationId
+	}
+	return ""
+}
+
 type SubmitOrderResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	OrderId       string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	AcceptedAt    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=accepted_at,json=acceptedAt,proto3" json:"accepted_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	OrderId           string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Status            string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	AcceptedAt        *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=accepted_at,json=acceptedAt,proto3" json:"accepted_at,omitempty"`
+	FilledQuantity    int64                  `protobuf:"varint,4,opt,name=filled_quantity,json=filledQuantity,proto3" json:"filled_quantity,omitempty"`
+	RemainingQuantity int64                  `protobuf:"varint,5,opt,name=remaining_quantity,json=remainingQuantity,proto3" json:"remaining_quantity,omitempty"`
+	AvgFillPrice      *v1.Money              `protobuf:"bytes,6,opt,name=avg_fill_price,json=avgFillPrice,proto3" json:"avg_fill_price,omitempty"`
+	ReservationId     string                 `protobuf:"bytes,7,opt,name=reservation_id,json=reservationId,proto3" json:"reservation_id,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SubmitOrderResponse) Reset() {
@@ -295,11 +383,41 @@ func (x *SubmitOrderResponse) GetAcceptedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *SubmitOrderResponse) GetFilledQuantity() int64 {
+	if x != nil {
+		return x.FilledQuantity
+	}
+	return 0
+}
+
+func (x *SubmitOrderResponse) GetRemainingQuantity() int64 {
+	if x != nil {
+		return x.RemainingQuantity
+	}
+	return 0
+}
+
+func (x *SubmitOrderResponse) GetAvgFillPrice() *v1.Money {
+	if x != nil {
+		return x.AvgFillPrice
+	}
+	return nil
+}
+
+func (x *SubmitOrderResponse) GetReservationId() string {
+	if x != nil {
+		return x.ReservationId
+	}
+	return ""
+}
+
 type CancelOrderRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	AccountId      string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	OrderId        string                 `protobuf:"bytes,3,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId         string                 `protobuf:"bytes,4,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	CorrelationId  string                 `protobuf:"bytes,5,opt,name=correlation_id,json=correlationId,proto3" json:"correlation_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -355,12 +473,28 @@ func (x *CancelOrderRequest) GetOrderId() string {
 	return ""
 }
 
+func (x *CancelOrderRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *CancelOrderRequest) GetCorrelationId() string {
+	if x != nil {
+		return x.CorrelationId
+	}
+	return ""
+}
+
 type CancelOrderResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	OrderId       string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	OrderId           string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Status            string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	FilledQuantity    int64                  `protobuf:"varint,3,opt,name=filled_quantity,json=filledQuantity,proto3" json:"filled_quantity,omitempty"`
+	RemainingQuantity int64                  `protobuf:"varint,4,opt,name=remaining_quantity,json=remainingQuantity,proto3" json:"remaining_quantity,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CancelOrderResponse) Reset() {
@@ -407,10 +541,25 @@ func (x *CancelOrderResponse) GetStatus() string {
 	return ""
 }
 
+func (x *CancelOrderResponse) GetFilledQuantity() int64 {
+	if x != nil {
+		return x.FilledQuantity
+	}
+	return 0
+}
+
+func (x *CancelOrderResponse) GetRemainingQuantity() int64 {
+	if x != nil {
+		return x.RemainingQuantity
+	}
+	return 0
+}
+
 type GetOrderRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	OrderId       string                 `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	UserId        string                 `protobuf:"bytes,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -459,19 +608,37 @@ func (x *GetOrderRequest) GetOrderId() string {
 	return ""
 }
 
+func (x *GetOrderRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
 type GetOrderResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	OrderId        string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	AccountId      string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	ExchangeId     string                 `protobuf:"bytes,3,opt,name=exchange_id,json=exchangeId,proto3" json:"exchange_id,omitempty"`
-	Symbol         string                 `protobuf:"bytes,4,opt,name=symbol,proto3" json:"symbol,omitempty"`
-	Side           OrderSide              `protobuf:"varint,5,opt,name=side,proto3,enum=tickr.order.v1.OrderSide" json:"side,omitempty"`
-	Type           OrderType              `protobuf:"varint,6,opt,name=type,proto3,enum=tickr.order.v1.OrderType" json:"type,omitempty"`
-	Quantity       int64                  `protobuf:"varint,7,opt,name=quantity,proto3" json:"quantity,omitempty"`
-	FilledQuantity int64                  `protobuf:"varint,8,opt,name=filled_quantity,json=filledQuantity,proto3" json:"filled_quantity,omitempty"`
-	Status         string                 `protobuf:"bytes,9,opt,name=status,proto3" json:"status,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	OrderId           string                 `protobuf:"bytes,1,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	AccountId         string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	ExchangeId        string                 `protobuf:"bytes,3,opt,name=exchange_id,json=exchangeId,proto3" json:"exchange_id,omitempty"`
+	Symbol            string                 `protobuf:"bytes,4,opt,name=symbol,proto3" json:"symbol,omitempty"`
+	Side              OrderSide              `protobuf:"varint,5,opt,name=side,proto3,enum=tickr.order.v1.OrderSide" json:"side,omitempty"`
+	Type              OrderType              `protobuf:"varint,6,opt,name=type,proto3,enum=tickr.order.v1.OrderType" json:"type,omitempty"`
+	Quantity          int64                  `protobuf:"varint,7,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	FilledQuantity    int64                  `protobuf:"varint,8,opt,name=filled_quantity,json=filledQuantity,proto3" json:"filled_quantity,omitempty"`
+	Status            string                 `protobuf:"bytes,9,opt,name=status,proto3" json:"status,omitempty"`
+	UserId            string                 `protobuf:"bytes,10,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	LimitPrice        *v1.Money              `protobuf:"bytes,11,opt,name=limit_price,json=limitPrice,proto3" json:"limit_price,omitempty"`
+	StopPrice         *v1.Money              `protobuf:"bytes,12,opt,name=stop_price,json=stopPrice,proto3" json:"stop_price,omitempty"`
+	AvgFillPrice      *v1.Money              `protobuf:"bytes,13,opt,name=avg_fill_price,json=avgFillPrice,proto3" json:"avg_fill_price,omitempty"`
+	RemainingQuantity int64                  `protobuf:"varint,14,opt,name=remaining_quantity,json=remainingQuantity,proto3" json:"remaining_quantity,omitempty"`
+	TimeInForce       TimeInForce            `protobuf:"varint,15,opt,name=time_in_force,json=timeInForce,proto3,enum=tickr.order.v1.TimeInForce" json:"time_in_force,omitempty"`
+	ReservationId     string                 `protobuf:"bytes,16,opt,name=reservation_id,json=reservationId,proto3" json:"reservation_id,omitempty"`
+	RejectionReason   string                 `protobuf:"bytes,17,opt,name=rejection_reason,json=rejectionReason,proto3" json:"rejection_reason,omitempty"`
+	CreatedAt         *timestamppb.Timestamp `protobuf:"bytes,18,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt         *timestamppb.Timestamp `protobuf:"bytes,19,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ExpiresAt         *timestamppb.Timestamp `protobuf:"bytes,20,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GetOrderResponse) Reset() {
@@ -567,11 +734,232 @@ func (x *GetOrderResponse) GetStatus() string {
 	return ""
 }
 
+func (x *GetOrderResponse) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *GetOrderResponse) GetLimitPrice() *v1.Money {
+	if x != nil {
+		return x.LimitPrice
+	}
+	return nil
+}
+
+func (x *GetOrderResponse) GetStopPrice() *v1.Money {
+	if x != nil {
+		return x.StopPrice
+	}
+	return nil
+}
+
+func (x *GetOrderResponse) GetAvgFillPrice() *v1.Money {
+	if x != nil {
+		return x.AvgFillPrice
+	}
+	return nil
+}
+
+func (x *GetOrderResponse) GetRemainingQuantity() int64 {
+	if x != nil {
+		return x.RemainingQuantity
+	}
+	return 0
+}
+
+func (x *GetOrderResponse) GetTimeInForce() TimeInForce {
+	if x != nil {
+		return x.TimeInForce
+	}
+	return TimeInForce_TIME_IN_FORCE_UNSPECIFIED
+}
+
+func (x *GetOrderResponse) GetReservationId() string {
+	if x != nil {
+		return x.ReservationId
+	}
+	return ""
+}
+
+func (x *GetOrderResponse) GetRejectionReason() string {
+	if x != nil {
+		return x.RejectionReason
+	}
+	return ""
+}
+
+func (x *GetOrderResponse) GetCreatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return nil
+}
+
+func (x *GetOrderResponse) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
+func (x *GetOrderResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type ListOrdersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	ExchangeId    string                 `protobuf:"bytes,3,opt,name=exchange_id,json=exchangeId,proto3" json:"exchange_id,omitempty"`
+	Symbol        string                 `protobuf:"bytes,4,opt,name=symbol,proto3" json:"symbol,omitempty"`
+	Status        string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
+	Limit         int32                  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset        int32                  `protobuf:"varint,7,opt,name=offset,proto3" json:"offset,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrdersRequest) Reset() {
+	*x = ListOrdersRequest{}
+	mi := &file_order_v1_order_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrdersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrdersRequest) ProtoMessage() {}
+
+func (x *ListOrdersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_order_v1_order_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrdersRequest.ProtoReflect.Descriptor instead.
+func (*ListOrdersRequest) Descriptor() ([]byte, []int) {
+	return file_order_v1_order_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ListOrdersRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *ListOrdersRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ListOrdersRequest) GetExchangeId() string {
+	if x != nil {
+		return x.ExchangeId
+	}
+	return ""
+}
+
+func (x *ListOrdersRequest) GetSymbol() string {
+	if x != nil {
+		return x.Symbol
+	}
+	return ""
+}
+
+func (x *ListOrdersRequest) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ListOrdersRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListOrdersRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+type ListOrdersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Orders        []*GetOrderResponse    `protobuf:"bytes,1,rep,name=orders,proto3" json:"orders,omitempty"`
+	Total         int32                  `protobuf:"varint,2,opt,name=total,proto3" json:"total,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListOrdersResponse) Reset() {
+	*x = ListOrdersResponse{}
+	mi := &file_order_v1_order_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListOrdersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListOrdersResponse) ProtoMessage() {}
+
+func (x *ListOrdersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_order_v1_order_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListOrdersResponse.ProtoReflect.Descriptor instead.
+func (*ListOrdersResponse) Descriptor() ([]byte, []int) {
+	return file_order_v1_order_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ListOrdersResponse) GetOrders() []*GetOrderResponse {
+	if x != nil {
+		return x.Orders
+	}
+	return nil
+}
+
+func (x *ListOrdersResponse) GetTotal() int32 {
+	if x != nil {
+		return x.Total
+	}
+	return 0
+}
+
 var File_order_v1_order_proto protoreflect.FileDescriptor
 
 const file_order_v1_order_proto_rawDesc = "" +
 	"\n" +
-	"\x14order/v1/order.proto\x12\x0etickr.order.v1\x1a\x15common/v1/money.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xff\x02\n" +
+	"\x14order/v1/order.proto\x12\x0etickr.order.v1\x1a\x15common/v1/money.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbb\x04\n" +
 	"\x12SubmitOrderRequest\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x1d\n" +
 	"\n" +
@@ -585,24 +973,39 @@ const file_order_v1_order_proto_rawDesc = "" +
 	"\vlimit_price\x18\b \x01(\v2\x16.tickr.common.v1.MoneyR\n" +
 	"limitPrice\x125\n" +
 	"\n" +
-	"stop_price\x18\t \x01(\v2\x16.tickr.common.v1.MoneyR\tstopPrice\"\x85\x01\n" +
+	"stop_price\x18\t \x01(\v2\x16.tickr.common.v1.MoneyR\tstopPrice\x12\x17\n" +
+	"\auser_id\x18\n" +
+	" \x01(\tR\x06userId\x12?\n" +
+	"\rtime_in_force\x18\v \x01(\x0e2\x1b.tickr.order.v1.TimeInForceR\vtimeInForce\x129\n" +
+	"\n" +
+	"expires_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12%\n" +
+	"\x0ecorrelation_id\x18\r \x01(\tR\rcorrelationId\"\xc2\x02\n" +
 	"\x13SubmitOrderResponse\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12;\n" +
 	"\vaccepted_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"acceptedAt\"w\n" +
+	"acceptedAt\x12'\n" +
+	"\x0ffilled_quantity\x18\x04 \x01(\x03R\x0efilledQuantity\x12-\n" +
+	"\x12remaining_quantity\x18\x05 \x01(\x03R\x11remainingQuantity\x12<\n" +
+	"\x0eavg_fill_price\x18\x06 \x01(\v2\x16.tickr.common.v1.MoneyR\favgFillPrice\x12%\n" +
+	"\x0ereservation_id\x18\a \x01(\tR\rreservationId\"\xb7\x01\n" +
 	"\x12CancelOrderRequest\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12\x19\n" +
-	"\border_id\x18\x03 \x01(\tR\aorderId\"H\n" +
+	"\border_id\x18\x03 \x01(\tR\aorderId\x12\x17\n" +
+	"\auser_id\x18\x04 \x01(\tR\x06userId\x12%\n" +
+	"\x0ecorrelation_id\x18\x05 \x01(\tR\rcorrelationId\"\xa0\x01\n" +
 	"\x13CancelOrderResponse\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status\"K\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12'\n" +
+	"\x0ffilled_quantity\x18\x03 \x01(\x03R\x0efilledQuantity\x12-\n" +
+	"\x12remaining_quantity\x18\x04 \x01(\x03R\x11remainingQuantity\"d\n" +
 	"\x0fGetOrderRequest\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x19\n" +
-	"\border_id\x18\x02 \x01(\tR\aorderId\"\xc0\x02\n" +
+	"\border_id\x18\x02 \x01(\tR\aorderId\x12\x17\n" +
+	"\auser_id\x18\x03 \x01(\tR\x06userId\"\xfa\x06\n" +
 	"\x10GetOrderResponse\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x1d\n" +
 	"\n" +
@@ -614,7 +1017,37 @@ const file_order_v1_order_proto_rawDesc = "" +
 	"\x04type\x18\x06 \x01(\x0e2\x19.tickr.order.v1.OrderTypeR\x04type\x12\x1a\n" +
 	"\bquantity\x18\a \x01(\x03R\bquantity\x12'\n" +
 	"\x0ffilled_quantity\x18\b \x01(\x03R\x0efilledQuantity\x12\x16\n" +
-	"\x06status\x18\t \x01(\tR\x06status*P\n" +
+	"\x06status\x18\t \x01(\tR\x06status\x12\x17\n" +
+	"\auser_id\x18\n" +
+	" \x01(\tR\x06userId\x127\n" +
+	"\vlimit_price\x18\v \x01(\v2\x16.tickr.common.v1.MoneyR\n" +
+	"limitPrice\x125\n" +
+	"\n" +
+	"stop_price\x18\f \x01(\v2\x16.tickr.common.v1.MoneyR\tstopPrice\x12<\n" +
+	"\x0eavg_fill_price\x18\r \x01(\v2\x16.tickr.common.v1.MoneyR\favgFillPrice\x12-\n" +
+	"\x12remaining_quantity\x18\x0e \x01(\x03R\x11remainingQuantity\x12?\n" +
+	"\rtime_in_force\x18\x0f \x01(\x0e2\x1b.tickr.order.v1.TimeInForceR\vtimeInForce\x12%\n" +
+	"\x0ereservation_id\x18\x10 \x01(\tR\rreservationId\x12)\n" +
+	"\x10rejection_reason\x18\x11 \x01(\tR\x0frejectionReason\x129\n" +
+	"\n" +
+	"created_at\x18\x12 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
+	"\n" +
+	"updated_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
+	"\n" +
+	"expires_at\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xca\x01\n" +
+	"\x11ListOrdersRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1f\n" +
+	"\vexchange_id\x18\x03 \x01(\tR\n" +
+	"exchangeId\x12\x16\n" +
+	"\x06symbol\x18\x04 \x01(\tR\x06symbol\x12\x16\n" +
+	"\x06status\x18\x05 \x01(\tR\x06status\x12\x14\n" +
+	"\x05limit\x18\x06 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\a \x01(\x05R\x06offset\"d\n" +
+	"\x12ListOrdersResponse\x128\n" +
+	"\x06orders\x18\x01 \x03(\v2 .tickr.order.v1.GetOrderResponseR\x06orders\x12\x14\n" +
+	"\x05total\x18\x02 \x01(\x05R\x05total*P\n" +
 	"\tOrderSide\x12\x1a\n" +
 	"\x16ORDER_SIDE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eORDER_SIDE_BUY\x10\x01\x12\x13\n" +
@@ -624,11 +1057,18 @@ const file_order_v1_order_proto_rawDesc = "" +
 	"\x11ORDER_TYPE_MARKET\x10\x01\x12\x14\n" +
 	"\x10ORDER_TYPE_LIMIT\x10\x02\x12\x1a\n" +
 	"\x16ORDER_TYPE_STOP_MARKET\x10\x03\x12\x19\n" +
-	"\x15ORDER_TYPE_STOP_LIMIT\x10\x042\x8d\x02\n" +
+	"\x15ORDER_TYPE_STOP_LIMIT\x10\x04*q\n" +
+	"\vTimeInForce\x12\x1d\n" +
+	"\x19TIME_IN_FORCE_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11TIME_IN_FORCE_DAY\x10\x01\x12\x15\n" +
+	"\x11TIME_IN_FORCE_GTC\x10\x02\x12\x15\n" +
+	"\x11TIME_IN_FORCE_IOC\x10\x032\xe2\x02\n" +
 	"\fOrderService\x12V\n" +
 	"\vSubmitOrder\x12\".tickr.order.v1.SubmitOrderRequest\x1a#.tickr.order.v1.SubmitOrderResponse\x12V\n" +
 	"\vCancelOrder\x12\".tickr.order.v1.CancelOrderRequest\x1a#.tickr.order.v1.CancelOrderResponse\x12M\n" +
-	"\bGetOrder\x12\x1f.tickr.order.v1.GetOrderRequest\x1a .tickr.order.v1.GetOrderResponseB\xa0\x01\n" +
+	"\bGetOrder\x12\x1f.tickr.order.v1.GetOrderRequest\x1a .tickr.order.v1.GetOrderResponse\x12S\n" +
+	"\n" +
+	"ListOrders\x12!.tickr.order.v1.ListOrdersRequest\x1a\".tickr.order.v1.ListOrdersResponseB\xa0\x01\n" +
 	"\x12com.tickr.order.v1B\n" +
 	"OrderProtoP\x01Z$tickr/shared/gen/go/order/v1;orderv1\xa2\x02\x03TOX\xaa\x02\x0eTickr.Order.V1\xca\x02\x0eTickr\\Order\\V1\xe2\x02\x1aTickr\\Order\\V1\\GPBMetadata\xea\x02\x10Tickr::Order::V1b\x06proto3"
 
@@ -644,39 +1084,55 @@ func file_order_v1_order_proto_rawDescGZIP() []byte {
 	return file_order_v1_order_proto_rawDescData
 }
 
-var file_order_v1_order_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_order_v1_order_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_order_v1_order_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_order_v1_order_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_order_v1_order_proto_goTypes = []any{
 	(OrderSide)(0),                // 0: tickr.order.v1.OrderSide
 	(OrderType)(0),                // 1: tickr.order.v1.OrderType
-	(*SubmitOrderRequest)(nil),    // 2: tickr.order.v1.SubmitOrderRequest
-	(*SubmitOrderResponse)(nil),   // 3: tickr.order.v1.SubmitOrderResponse
-	(*CancelOrderRequest)(nil),    // 4: tickr.order.v1.CancelOrderRequest
-	(*CancelOrderResponse)(nil),   // 5: tickr.order.v1.CancelOrderResponse
-	(*GetOrderRequest)(nil),       // 6: tickr.order.v1.GetOrderRequest
-	(*GetOrderResponse)(nil),      // 7: tickr.order.v1.GetOrderResponse
-	(*v1.Money)(nil),              // 8: tickr.common.v1.Money
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	(TimeInForce)(0),              // 2: tickr.order.v1.TimeInForce
+	(*SubmitOrderRequest)(nil),    // 3: tickr.order.v1.SubmitOrderRequest
+	(*SubmitOrderResponse)(nil),   // 4: tickr.order.v1.SubmitOrderResponse
+	(*CancelOrderRequest)(nil),    // 5: tickr.order.v1.CancelOrderRequest
+	(*CancelOrderResponse)(nil),   // 6: tickr.order.v1.CancelOrderResponse
+	(*GetOrderRequest)(nil),       // 7: tickr.order.v1.GetOrderRequest
+	(*GetOrderResponse)(nil),      // 8: tickr.order.v1.GetOrderResponse
+	(*ListOrdersRequest)(nil),     // 9: tickr.order.v1.ListOrdersRequest
+	(*ListOrdersResponse)(nil),    // 10: tickr.order.v1.ListOrdersResponse
+	(*v1.Money)(nil),              // 11: tickr.common.v1.Money
+	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
 }
 var file_order_v1_order_proto_depIdxs = []int32{
 	0,  // 0: tickr.order.v1.SubmitOrderRequest.side:type_name -> tickr.order.v1.OrderSide
 	1,  // 1: tickr.order.v1.SubmitOrderRequest.type:type_name -> tickr.order.v1.OrderType
-	8,  // 2: tickr.order.v1.SubmitOrderRequest.limit_price:type_name -> tickr.common.v1.Money
-	8,  // 3: tickr.order.v1.SubmitOrderRequest.stop_price:type_name -> tickr.common.v1.Money
-	9,  // 4: tickr.order.v1.SubmitOrderResponse.accepted_at:type_name -> google.protobuf.Timestamp
-	0,  // 5: tickr.order.v1.GetOrderResponse.side:type_name -> tickr.order.v1.OrderSide
-	1,  // 6: tickr.order.v1.GetOrderResponse.type:type_name -> tickr.order.v1.OrderType
-	2,  // 7: tickr.order.v1.OrderService.SubmitOrder:input_type -> tickr.order.v1.SubmitOrderRequest
-	4,  // 8: tickr.order.v1.OrderService.CancelOrder:input_type -> tickr.order.v1.CancelOrderRequest
-	6,  // 9: tickr.order.v1.OrderService.GetOrder:input_type -> tickr.order.v1.GetOrderRequest
-	3,  // 10: tickr.order.v1.OrderService.SubmitOrder:output_type -> tickr.order.v1.SubmitOrderResponse
-	5,  // 11: tickr.order.v1.OrderService.CancelOrder:output_type -> tickr.order.v1.CancelOrderResponse
-	7,  // 12: tickr.order.v1.OrderService.GetOrder:output_type -> tickr.order.v1.GetOrderResponse
-	10, // [10:13] is the sub-list for method output_type
-	7,  // [7:10] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	11, // 2: tickr.order.v1.SubmitOrderRequest.limit_price:type_name -> tickr.common.v1.Money
+	11, // 3: tickr.order.v1.SubmitOrderRequest.stop_price:type_name -> tickr.common.v1.Money
+	2,  // 4: tickr.order.v1.SubmitOrderRequest.time_in_force:type_name -> tickr.order.v1.TimeInForce
+	12, // 5: tickr.order.v1.SubmitOrderRequest.expires_at:type_name -> google.protobuf.Timestamp
+	12, // 6: tickr.order.v1.SubmitOrderResponse.accepted_at:type_name -> google.protobuf.Timestamp
+	11, // 7: tickr.order.v1.SubmitOrderResponse.avg_fill_price:type_name -> tickr.common.v1.Money
+	0,  // 8: tickr.order.v1.GetOrderResponse.side:type_name -> tickr.order.v1.OrderSide
+	1,  // 9: tickr.order.v1.GetOrderResponse.type:type_name -> tickr.order.v1.OrderType
+	11, // 10: tickr.order.v1.GetOrderResponse.limit_price:type_name -> tickr.common.v1.Money
+	11, // 11: tickr.order.v1.GetOrderResponse.stop_price:type_name -> tickr.common.v1.Money
+	11, // 12: tickr.order.v1.GetOrderResponse.avg_fill_price:type_name -> tickr.common.v1.Money
+	2,  // 13: tickr.order.v1.GetOrderResponse.time_in_force:type_name -> tickr.order.v1.TimeInForce
+	12, // 14: tickr.order.v1.GetOrderResponse.created_at:type_name -> google.protobuf.Timestamp
+	12, // 15: tickr.order.v1.GetOrderResponse.updated_at:type_name -> google.protobuf.Timestamp
+	12, // 16: tickr.order.v1.GetOrderResponse.expires_at:type_name -> google.protobuf.Timestamp
+	8,  // 17: tickr.order.v1.ListOrdersResponse.orders:type_name -> tickr.order.v1.GetOrderResponse
+	3,  // 18: tickr.order.v1.OrderService.SubmitOrder:input_type -> tickr.order.v1.SubmitOrderRequest
+	5,  // 19: tickr.order.v1.OrderService.CancelOrder:input_type -> tickr.order.v1.CancelOrderRequest
+	7,  // 20: tickr.order.v1.OrderService.GetOrder:input_type -> tickr.order.v1.GetOrderRequest
+	9,  // 21: tickr.order.v1.OrderService.ListOrders:input_type -> tickr.order.v1.ListOrdersRequest
+	4,  // 22: tickr.order.v1.OrderService.SubmitOrder:output_type -> tickr.order.v1.SubmitOrderResponse
+	6,  // 23: tickr.order.v1.OrderService.CancelOrder:output_type -> tickr.order.v1.CancelOrderResponse
+	8,  // 24: tickr.order.v1.OrderService.GetOrder:output_type -> tickr.order.v1.GetOrderResponse
+	10, // 25: tickr.order.v1.OrderService.ListOrders:output_type -> tickr.order.v1.ListOrdersResponse
+	22, // [22:26] is the sub-list for method output_type
+	18, // [18:22] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_order_v1_order_proto_init() }
@@ -689,8 +1145,8 @@ func file_order_v1_order_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_order_v1_order_proto_rawDesc), len(file_order_v1_order_proto_rawDesc)),
-			NumEnums:      2,
-			NumMessages:   6,
+			NumEnums:      3,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

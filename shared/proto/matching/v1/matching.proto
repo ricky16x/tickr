@@ -10,6 +10,9 @@ option go_package = "tickr/shared/gen/go/matching/v1;matchingv1";
 // MatchingService exposes per-instrument deterministic order-matching commands.
 service MatchingService {
   rpc EnqueueCommand(EnqueueCommandRequest) returns (EnqueueCommandResponse);
+  rpc UpdateSyntheticBook(UpdateSyntheticBookRequest) returns (UpdateSyntheticBookResponse);
+  rpc EvaluatePriceTick(EvaluatePriceTickRequest) returns (EvaluatePriceTickResponse);
+  rpc GetBookSnapshot(GetBookSnapshotRequest) returns (GetBookSnapshotResponse);
 }
 
 enum CommandType {
@@ -17,6 +20,7 @@ enum CommandType {
   COMMAND_TYPE_SUBMIT = 1;
   COMMAND_TYPE_CANCEL = 2;
   COMMAND_TYPE_MODIFY = 3;
+  COMMAND_TYPE_EXPIRE = 4;
 }
 
 message EnqueueCommandRequest {
@@ -27,10 +31,93 @@ message EnqueueCommandRequest {
   CommandType command_type = 5;
   int64 quantity = 6;
   tickr.common.v1.Money price = 7;
+  string user_id = 8;
+  string account_id = 9;
+  string side = 10;
+  string order_type = 11;
+  string time_in_force = 12;
+  tickr.common.v1.Money stop_price = 13;
+  string reservation_id = 14;
+  google.protobuf.Timestamp expires_at = 15;
+  string correlation_id = 16;
+}
+
+message TradeSummary {
+  string trade_id = 1;
+  string instrument_id = 2;
+  int64 match_sequence = 3;
+  tickr.common.v1.Money price = 4;
+  int64 quantity = 5;
+  string buy_order_id = 6;
+  string sell_order_id = 7;
+  string buyer_user_id = 8;
+  string seller_user_id = 9;
+  string counterparty_type = 10;
+  string liquidity_role = 11;
+  google.protobuf.Timestamp executed_at = 12;
 }
 
 message EnqueueCommandResponse {
   string command_id = 1;
   bool accepted = 2;
   google.protobuf.Timestamp enqueued_at = 3;
+  string order_status = 4;
+  int64 filled_quantity = 5;
+  int64 remaining_quantity = 6;
+  tickr.common.v1.Money avg_fill_price = 7;
+  repeated TradeSummary trades = 8;
+  string rejection_reason = 9;
+  bool duplicate = 10;
+}
+
+message SyntheticLevel {
+  tickr.common.v1.Money price = 1;
+  int64 quantity = 2;
+}
+
+message UpdateSyntheticBookRequest {
+  string instrument_id = 1;
+  string exchange_id = 2;
+  string symbol = 3;
+  string currency = 4;
+  repeated SyntheticLevel bids = 5;
+  repeated SyntheticLevel asks = 6;
+  int64 sequence = 7;
+}
+
+message UpdateSyntheticBookResponse {
+  bool updated = 1;
+}
+
+message EvaluatePriceTickRequest {
+  string instrument_id = 1;
+  tickr.common.v1.Money last_price = 2;
+  google.protobuf.Timestamp simulation_time = 3;
+  int64 sequence = 4;
+}
+
+message EvaluatePriceTickResponse {
+  int32 triggered_orders = 1;
+  repeated TradeSummary trades = 2;
+}
+
+message GetBookSnapshotRequest {
+  string exchange_id = 1;
+  string symbol = 2;
+  int32 depth = 3;
+}
+
+message BookDepthLevel {
+  tickr.common.v1.Money price = 1;
+  int64 user_quantity = 2;
+  int64 synthetic_quantity = 3;
+  int64 total_quantity = 4;
+  int32 order_count = 5;
+}
+
+message GetBookSnapshotResponse {
+  string instrument_id = 1;
+  int64 last_sequence = 2;
+  repeated BookDepthLevel bids = 3;
+  repeated BookDepthLevel asks = 4;
 }

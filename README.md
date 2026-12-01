@@ -14,10 +14,12 @@ TICKR is a local-first distributed market simulation and paper trading platform 
   - `market-data-api` (HTTP `:8083`, gRPC `:9083`): Kafka `market.*` consumer, quote/candle/order-book aggregators, Redis cache, `/api/v1/market/*` REST & `MarketDataService` gRPC endpoints (including `GetHistoricalData` and `StreamQuotes`)
   - `market-admin-service` (HTTP `:8084`): Protected `/api/v1/admin/simulation/*` control endpoints
 - `apps/trading-platform/`: Paper Trading Platform workspaces (Go):
-  - `api-gateway` (HTTP `:8080`, implemented Phases 3–4): Edge HTTP proxies, `/ws/v1/market` WebSocket gateway, JWT verification, `/api/v1/users/me`, `/api/v1/account/balance`
+  - `api-gateway` (HTTP `:8080`, implemented Phases 3–6): Edge HTTP proxies, `/ws/v1/market` and `/ws/v1/orders` WebSocket gateways, JWT verification, `/api/v1/users/me`, `/api/v1/account/balance`, `/api/v1/orders*`, and `/api/v1/matching/book/*`
   - `user-service` (HTTP `:8085`, gRPC `:9085`, implemented Phase 4): Argon2id auth, HS256 JWTs, refresh rotation, RBAC (`USER`/`ADMIN`), simulated trading account provisioning
   - `ledger-service` (HTTP `:8086`, gRPC `:9086`, implemented Phase 4): ACID double-entry ledger, fund reservations, settlements, reversals, reconciliation
-  - `order-service`, `matching-engine`, `portfolio-service`, `notification-service` (Phase 1A/1B scaffolds for Phases 5–7)
+  - `order-service` (HTTP `:8087`, gRPC `:9087`, implemented Phase 5): Order validation, lifecycle state machine, isolated pre-trade risk engine, cash/share reservation coordination, idempotency, transactional outbox (`order_outbox`)
+  - `matching-engine` (HTTP `:8088`, gRPC `:9088`, implemented Phase 6): Per-instrument actor engine, price-time FIFO priority, synthetic & user-to-user matching, durable trade logs, snapshots & deterministic crash replay
+  - `portfolio-service`, `notification-service` (Phase 1A/1B scaffolds for Phase 7)
 - `apps/analytics-service/`: Computational analytics & backtesting engine (C++20 / CMake / GoogleTest)
 - `frontend/trading-dashboard/`: Web terminal & dashboard (Next.js / React / JavaScript / Tailwind CSS)
 - `pkg/`: Shared Go infrastructure packages (`config`, `logger`, `errors`, `events`, `money`, `database`, `redis`, `kafka`, `rabbitmq`, `tracing`, `metrics`, `health`, `testutil`)
@@ -63,6 +65,7 @@ make lint
 make go-test-integration
 ./scripts/verify-market-sim.sh
 ./scripts/verify-phase3-phase4.sh
+./scripts/verify-phase5-phase6.sh
 ```
 
 6. Stop infrastructure containers (preserving persistent volumes):

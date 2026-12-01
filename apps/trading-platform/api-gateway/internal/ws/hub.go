@@ -187,6 +187,40 @@ func (h *Hub) Broadcast(ev Event) {
 	}
 }
 
+// BroadcastToUser dispatches a private order or account update strictly to authenticated
+// WebSocket clients belonging to targetUserID.
+func (h *Hub) BroadcastToUser(targetUserID string, ev Event) {
+	if strings.TrimSpace(targetUserID) == "" {
+		return
+	}
+	if ev.Version == 0 {
+		ev.Version = ProtocolVersion
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+
+	h.mu.RLock()
+	snapshot := make([]*Client, 0, len(h.clients))
+	for _, c := range h.clients {
+		if c.userID == targetUserID {
+			snapshot = append(snapshot, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range snapshot {
+		select {
+		case c.send <- raw:
+		default:
+		}
+	}
+}
+
 // CloseAll gracefully closes all active WebSocket client connections.
 func (h *Hub) CloseAll() {
 	h.mu.Lock()

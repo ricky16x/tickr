@@ -18,6 +18,20 @@
 - `/api/v1/auth/*` — Proxied to `user-service`.
 - `GET /api/v1/users/me` — Authenticated user profile, roles, preferences, and simulated trading accounts (JWT required).
 - `GET /api/v1/account/balance` — Authenticated `INR`/`USD` cash balances (`available`, `reserved`, `total` as decimal strings + minor units; user ID derived strictly from JWT `sub`).
+- `POST /api/v1/orders`, `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `DELETE /api/v1/orders/{id}` — Authenticated proxy to `order-service` injecting verified `X-Verified-User-ID` strictly from JWT `sub` while stripping untrusted client identity headers.
+- `GET /api/v1/matching/book/{exchange}/{symbol}` — Public combined user + synthetic order-book depth snapshot via `MatchingService/GetBookSnapshot`.
+- `GET /ws/v1/orders` — Authenticated user-isolated WebSocket stream delivering real-time `trading.orders.accepted`, `trading.orders.updated`, and `trading.orders.cancelled` events.
+
+## Order Management Service (`order-service`, HTTP `:8087`, gRPC `:9087`)
+
+- `POST /api/v1/orders` — Requires `Idempotency-Key` header (or `idempotency_key` body field); accepts `exchange_id`, `symbol`, `side` (`BUY`|`SELL`), `order_type` (`MARKET`|`LIMIT`|`STOP_MARKET`|`STOP_LIMIT`), `time_in_force` (`DAY`|`GTC`|`IOC`|`FOK`), `quantity`, and decimal strings (`limit_price`/`stop_price`) or minor units (`limit_price_minor`/`stop_price_minor`).
+- `GET /api/v1/orders` — Paginated user order history (`?status=&instrument_id=&limit=&offset=`).
+- `GET /api/v1/orders/{id}` — Order state + chronological `events` audit trail.
+- `DELETE /api/v1/orders/{id}` — Transitions open/partially filled orders through `PENDING_CANCEL` and dispatches matching cancellation cleanly.
+
+## Matching Engine (`matching-engine`, HTTP `:8088`, gRPC `:9088`)
+
+- Internal gRPC `MatchingService`: `EnqueueCommand` (`SUBMIT`, `CANCEL`, `MODIFY`, `EXPIRE`, `PRICE_TICK`, `SYNTHETIC_BOOK`), `UpdateSyntheticBook`, `EvaluatePriceTick`, and `GetBookSnapshot`.
 
 ## User & Auth Service (`user-service`, HTTP `:8085`, gRPC `:9085`)
 
@@ -49,7 +63,7 @@ Requires `Authorization: Bearer <admin-HS256-JWT>` or `X-Admin-API-Key: <ADMIN_A
 - `InstrumentService` ([instrument.proto](../../shared/proto/market/v1/instrument.proto))
 - `MarketControlService` ([market_control.proto](../../shared/proto/market/v1/market_control.proto))
 - `UserService` ([user.proto](../../shared/proto/user/v1/user.proto))
-- `OrderService` ([order.proto](../../shared/proto/order/v1/order.proto)) — Phase 5
-- `MatchingService` ([matching.proto](../../shared/proto/matching/v1/matching.proto)) — Phase 6
+- `OrderService` ([order.proto](../../shared/proto/order/v1/order.proto)) — Implemented (Phase 5)
+- `MatchingService` ([matching.proto](../../shared/proto/matching/v1/matching.proto)) — Implemented (Phase 6)
 - `LedgerService` ([ledger.proto](../../shared/proto/ledger/v1/ledger.proto)) — Implemented (Phase 4)
 - `AnalyticsService` ([analytics.proto](../../shared/proto/analytics/v1/analytics.proto)) — Phase 8

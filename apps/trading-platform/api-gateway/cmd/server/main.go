@@ -10,13 +10,17 @@ import (
 	pkgauth "tickr/pkg/auth"
 	"tickr/pkg/config"
 	"tickr/pkg/health"
+	"tickr/pkg/kafka"
 	"tickr/pkg/logger"
 	"tickr/pkg/metrics"
 	"tickr/pkg/tracing"
+	"tickr/pkg/events"
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
 	marketv1 "tickr/shared/gen/go/market/v1"
+	matchingv1 "tickr/shared/gen/go/matching/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"encoding/json"
 )
 
 const serviceName = "api-gateway"
@@ -64,7 +68,9 @@ func run() int {
 	marketDataGRPC := envOrDefault("MARKET_DATA_GRPC_ADDR", "localhost:9083")
 	marketDataHTTP := envOrDefault("MARKET_DATA_HTTP_URL", "http://127.0.0.1:8083")
 	userServiceHTTP := envOrDefault("USER_SERVICE_HTTP_URL", "http://127.0.0.1:8085")
+	orderServiceHTTP := envOrDefault("ORDER_SERVICE_HTTP_URL", "http://127.0.0.1:8087")
 	ledgerGRPC := envOrDefault("LEDGER_GRPC_ADDR", "localhost:9086")
+	matchingGRPC := envOrDefault("MATCHING_GRPC_ADDR", "localhost:9088")
 
 	mdConn, err := grpc.NewClient(marketDataGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -80,6 +86,13 @@ func run() int {
 	}
 	defer func() { _ = ledgerConn.Close() }()
 
+	matchingConn, err := grpc.NewClient(matchingGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Error("failed creating matching-engine grpc client", "error", err)
+		return 1
+	}
+	defer func() { _ = matchingConn.Close() }()
+
 	hub := ws.NewHub(ws.HubConfig{}, log)
 	defer hub.CloseAll()
 
@@ -88,17 +101,53 @@ func run() int {
 		hub.RelayFromMarketStream(rootCtx, marketv1.NewMarketDataServiceClient(mdConn))
 	})
 
+	if len(cfg.KafkaBrokers) > 0 {
+		kc, kErr := kafka.NewConsumer(kafka.ConsumerConfig{
+			Brokers:  cfg.KafkaBrokers,
+			GroupID:  "api-gateway-orders-v1",
+			ClientID: serviceName,
+			Topics:   []string{"trading.orders.accepted", "trading.orders.updated", "trading.orders.cancelled"},
+			Workers:  2,
+		}, log)
+		if kErr == nil {
+			relayWG.Go(func() {
+				_ = kc.Run(rootCtx, func(_ context.Context, topic, _ string, env events.Envelope) error {
+					var p struct {
+						UserID       string `json:"user_id"`
+						InstrumentID string `json:"instrument_id"`
+					}
+					var data any
+					if err := json.Unmarshal(env.Payload, &p); err != nil || p.UserID == "" {
+						return nil
+					}
+					_ = json.Unmarshal(env.Payload, &data)
+					hub.BroadcastToUser(p.UserID, ws.Event{
+						Type:         topic,
+						Version:      ws.ProtocolVersion,
+						EventID:      env.EventID,
+						InstrumentID: p.InstrumentID,
+						Timestamp:    env.EventTimestamp,
+						Data:         data,
+					})
+					return nil
+				})
+			})
+		}
+	}
+
 	probe := health.NewProbe(cfg.ServiceName)
 	reg := metrics.NewRegistry(cfg.ServiceName)
 
 	handler := server.NewGatewayHandler(server.GatewayConfig{
-		MarketDataHTTPURL:  marketDataHTTP,
-		UserServiceHTTPURL: userServiceHTTP,
-		LedgerClient:       ledgerv1.NewLedgerServiceClient(ledgerConn),
-		Tokens:             tokens,
-		Hub:                hub,
-		Probe:              probe,
-		Metrics:            reg,
+		MarketDataHTTPURL:   marketDataHTTP,
+		UserServiceHTTPURL:  userServiceHTTP,
+		OrderServiceHTTPURL: orderServiceHTTP,
+		LedgerClient:        ledgerv1.NewLedgerServiceClient(ledgerConn),
+		MatchingClient:      matchingv1.NewMatchingServiceClient(matchingConn),
+		Tokens:              tokens,
+		Hub:                 hub,
+		Probe:               probe,
+		Metrics:             reg,
 	})
 
 	exitCode := 0

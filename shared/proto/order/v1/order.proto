@@ -12,6 +12,7 @@ service OrderService {
   rpc SubmitOrder(SubmitOrderRequest) returns (SubmitOrderResponse);
   rpc CancelOrder(CancelOrderRequest) returns (CancelOrderResponse);
   rpc GetOrder(GetOrderRequest) returns (GetOrderResponse);
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
 }
 
 enum OrderSide {
@@ -28,6 +29,13 @@ enum OrderType {
   ORDER_TYPE_STOP_LIMIT = 4;
 }
 
+enum TimeInForce {
+  TIME_IN_FORCE_UNSPECIFIED = 0;
+  TIME_IN_FORCE_DAY = 1;
+  TIME_IN_FORCE_GTC = 2;
+  TIME_IN_FORCE_IOC = 3;
+}
+
 message SubmitOrderRequest {
   string idempotency_key = 1;
   string account_id = 2;
@@ -38,28 +46,41 @@ message SubmitOrderRequest {
   int64 quantity = 7;
   tickr.common.v1.Money limit_price = 8;
   tickr.common.v1.Money stop_price = 9;
+  string user_id = 10;
+  TimeInForce time_in_force = 11;
+  google.protobuf.Timestamp expires_at = 12;
+  string correlation_id = 13;
 }
 
 message SubmitOrderResponse {
   string order_id = 1;
   string status = 2;
   google.protobuf.Timestamp accepted_at = 3;
+  int64 filled_quantity = 4;
+  int64 remaining_quantity = 5;
+  tickr.common.v1.Money avg_fill_price = 6;
+  string reservation_id = 7;
 }
 
 message CancelOrderRequest {
   string idempotency_key = 1;
   string account_id = 2;
   string order_id = 3;
+  string user_id = 4;
+  string correlation_id = 5;
 }
 
 message CancelOrderResponse {
   string order_id = 1;
   string status = 2;
+  int64 filled_quantity = 3;
+  int64 remaining_quantity = 4;
 }
 
 message GetOrderRequest {
   string account_id = 1;
   string order_id = 2;
+  string user_id = 3;
 }
 
 message GetOrderResponse {
@@ -72,4 +93,30 @@ message GetOrderResponse {
   int64 quantity = 7;
   int64 filled_quantity = 8;
   string status = 9;
+  string user_id = 10;
+  tickr.common.v1.Money limit_price = 11;
+  tickr.common.v1.Money stop_price = 12;
+  tickr.common.v1.Money avg_fill_price = 13;
+  int64 remaining_quantity = 14;
+  TimeInForce time_in_force = 15;
+  string reservation_id = 16;
+  string rejection_reason = 17;
+  google.protobuf.Timestamp created_at = 18;
+  google.protobuf.Timestamp updated_at = 19;
+  google.protobuf.Timestamp expires_at = 20;
+}
+
+message ListOrdersRequest {
+  string user_id = 1;
+  string account_id = 2;
+  string exchange_id = 3;
+  string symbol = 4;
+  string status = 5;
+  int32 limit = 6;
+  int32 offset = 7;
+}
+
+message ListOrdersResponse {
+  repeated GetOrderResponse orders = 1;
+  int32 total = 2;
 }

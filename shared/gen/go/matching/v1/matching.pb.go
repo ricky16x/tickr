@@ -30,6 +30,7 @@ const (
 	CommandType_COMMAND_TYPE_SUBMIT      CommandType = 1
 	CommandType_COMMAND_TYPE_CANCEL      CommandType = 2
 	CommandType_COMMAND_TYPE_MODIFY      CommandType = 3
+	CommandType_COMMAND_TYPE_EXPIRE      CommandType = 4
 )
 
 // Enum value maps for CommandType.
@@ -39,12 +40,14 @@ var (
 		1: "COMMAND_TYPE_SUBMIT",
 		2: "COMMAND_TYPE_CANCEL",
 		3: "COMMAND_TYPE_MODIFY",
+		4: "COMMAND_TYPE_EXPIRE",
 	}
 	CommandType_value = map[string]int32{
 		"COMMAND_TYPE_UNSPECIFIED": 0,
 		"COMMAND_TYPE_SUBMIT":      1,
 		"COMMAND_TYPE_CANCEL":      2,
 		"COMMAND_TYPE_MODIFY":      3,
+		"COMMAND_TYPE_EXPIRE":      4,
 	}
 )
 
@@ -84,6 +87,15 @@ type EnqueueCommandRequest struct {
 	CommandType   CommandType            `protobuf:"varint,5,opt,name=command_type,json=commandType,proto3,enum=tickr.matching.v1.CommandType" json:"command_type,omitempty"`
 	Quantity      int64                  `protobuf:"varint,6,opt,name=quantity,proto3" json:"quantity,omitempty"`
 	Price         *v1.Money              `protobuf:"bytes,7,opt,name=price,proto3" json:"price,omitempty"`
+	UserId        string                 `protobuf:"bytes,8,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	AccountId     string                 `protobuf:"bytes,9,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Side          string                 `protobuf:"bytes,10,opt,name=side,proto3" json:"side,omitempty"`
+	OrderType     string                 `protobuf:"bytes,11,opt,name=order_type,json=orderType,proto3" json:"order_type,omitempty"`
+	TimeInForce   string                 `protobuf:"bytes,12,opt,name=time_in_force,json=timeInForce,proto3" json:"time_in_force,omitempty"`
+	StopPrice     *v1.Money              `protobuf:"bytes,13,opt,name=stop_price,json=stopPrice,proto3" json:"stop_price,omitempty"`
+	ReservationId string                 `protobuf:"bytes,14,opt,name=reservation_id,json=reservationId,proto3" json:"reservation_id,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	CorrelationId string                 `protobuf:"bytes,16,opt,name=correlation_id,json=correlationId,proto3" json:"correlation_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -167,18 +179,220 @@ func (x *EnqueueCommandRequest) GetPrice() *v1.Money {
 	return nil
 }
 
+func (x *EnqueueCommandRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *EnqueueCommandRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *EnqueueCommandRequest) GetSide() string {
+	if x != nil {
+		return x.Side
+	}
+	return ""
+}
+
+func (x *EnqueueCommandRequest) GetOrderType() string {
+	if x != nil {
+		return x.OrderType
+	}
+	return ""
+}
+
+func (x *EnqueueCommandRequest) GetTimeInForce() string {
+	if x != nil {
+		return x.TimeInForce
+	}
+	return ""
+}
+
+func (x *EnqueueCommandRequest) GetStopPrice() *v1.Money {
+	if x != nil {
+		return x.StopPrice
+	}
+	return nil
+}
+
+func (x *EnqueueCommandRequest) GetReservationId() string {
+	if x != nil {
+		return x.ReservationId
+	}
+	return ""
+}
+
+func (x *EnqueueCommandRequest) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+func (x *EnqueueCommandRequest) GetCorrelationId() string {
+	if x != nil {
+		return x.CorrelationId
+	}
+	return ""
+}
+
+type TradeSummary struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	TradeId          string                 `protobuf:"bytes,1,opt,name=trade_id,json=tradeId,proto3" json:"trade_id,omitempty"`
+	InstrumentId     string                 `protobuf:"bytes,2,opt,name=instrument_id,json=instrumentId,proto3" json:"instrument_id,omitempty"`
+	MatchSequence    int64                  `protobuf:"varint,3,opt,name=match_sequence,json=matchSequence,proto3" json:"match_sequence,omitempty"`
+	Price            *v1.Money              `protobuf:"bytes,4,opt,name=price,proto3" json:"price,omitempty"`
+	Quantity         int64                  `protobuf:"varint,5,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	BuyOrderId       string                 `protobuf:"bytes,6,opt,name=buy_order_id,json=buyOrderId,proto3" json:"buy_order_id,omitempty"`
+	SellOrderId      string                 `protobuf:"bytes,7,opt,name=sell_order_id,json=sellOrderId,proto3" json:"sell_order_id,omitempty"`
+	BuyerUserId      string                 `protobuf:"bytes,8,opt,name=buyer_user_id,json=buyerUserId,proto3" json:"buyer_user_id,omitempty"`
+	SellerUserId     string                 `protobuf:"bytes,9,opt,name=seller_user_id,json=sellerUserId,proto3" json:"seller_user_id,omitempty"`
+	CounterpartyType string                 `protobuf:"bytes,10,opt,name=counterparty_type,json=counterpartyType,proto3" json:"counterparty_type,omitempty"`
+	LiquidityRole    string                 `protobuf:"bytes,11,opt,name=liquidity_role,json=liquidityRole,proto3" json:"liquidity_role,omitempty"`
+	ExecutedAt       *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=executed_at,json=executedAt,proto3" json:"executed_at,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *TradeSummary) Reset() {
+	*x = TradeSummary{}
+	mi := &file_matching_v1_matching_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TradeSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TradeSummary) ProtoMessage() {}
+
+func (x *TradeSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TradeSummary.ProtoReflect.Descriptor instead.
+func (*TradeSummary) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TradeSummary) GetTradeId() string {
+	if x != nil {
+		return x.TradeId
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetInstrumentId() string {
+	if x != nil {
+		return x.InstrumentId
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetMatchSequence() int64 {
+	if x != nil {
+		return x.MatchSequence
+	}
+	return 0
+}
+
+func (x *TradeSummary) GetPrice() *v1.Money {
+	if x != nil {
+		return x.Price
+	}
+	return nil
+}
+
+func (x *TradeSummary) GetQuantity() int64 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+func (x *TradeSummary) GetBuyOrderId() string {
+	if x != nil {
+		return x.BuyOrderId
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetSellOrderId() string {
+	if x != nil {
+		return x.SellOrderId
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetBuyerUserId() string {
+	if x != nil {
+		return x.BuyerUserId
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetSellerUserId() string {
+	if x != nil {
+		return x.SellerUserId
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetCounterpartyType() string {
+	if x != nil {
+		return x.CounterpartyType
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetLiquidityRole() string {
+	if x != nil {
+		return x.LiquidityRole
+	}
+	return ""
+}
+
+func (x *TradeSummary) GetExecutedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExecutedAt
+	}
+	return nil
+}
+
 type EnqueueCommandResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CommandId     string                 `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
-	Accepted      bool                   `protobuf:"varint,2,opt,name=accepted,proto3" json:"accepted,omitempty"`
-	EnqueuedAt    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=enqueued_at,json=enqueuedAt,proto3" json:"enqueued_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	CommandId         string                 `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	Accepted          bool                   `protobuf:"varint,2,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	EnqueuedAt        *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=enqueued_at,json=enqueuedAt,proto3" json:"enqueued_at,omitempty"`
+	OrderStatus       string                 `protobuf:"bytes,4,opt,name=order_status,json=orderStatus,proto3" json:"order_status,omitempty"`
+	FilledQuantity    int64                  `protobuf:"varint,5,opt,name=filled_quantity,json=filledQuantity,proto3" json:"filled_quantity,omitempty"`
+	RemainingQuantity int64                  `protobuf:"varint,6,opt,name=remaining_quantity,json=remainingQuantity,proto3" json:"remaining_quantity,omitempty"`
+	AvgFillPrice      *v1.Money              `protobuf:"bytes,7,opt,name=avg_fill_price,json=avgFillPrice,proto3" json:"avg_fill_price,omitempty"`
+	Trades            []*TradeSummary        `protobuf:"bytes,8,rep,name=trades,proto3" json:"trades,omitempty"`
+	RejectionReason   string                 `protobuf:"bytes,9,opt,name=rejection_reason,json=rejectionReason,proto3" json:"rejection_reason,omitempty"`
+	Duplicate         bool                   `protobuf:"varint,10,opt,name=duplicate,proto3" json:"duplicate,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *EnqueueCommandResponse) Reset() {
 	*x = EnqueueCommandResponse{}
-	mi := &file_matching_v1_matching_proto_msgTypes[1]
+	mi := &file_matching_v1_matching_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -190,7 +404,7 @@ func (x *EnqueueCommandResponse) String() string {
 func (*EnqueueCommandResponse) ProtoMessage() {}
 
 func (x *EnqueueCommandResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_matching_v1_matching_proto_msgTypes[1]
+	mi := &file_matching_v1_matching_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -203,7 +417,7 @@ func (x *EnqueueCommandResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnqueueCommandResponse.ProtoReflect.Descriptor instead.
 func (*EnqueueCommandResponse) Descriptor() ([]byte, []int) {
-	return file_matching_v1_matching_proto_rawDescGZIP(), []int{1}
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *EnqueueCommandResponse) GetCommandId() string {
@@ -227,11 +441,572 @@ func (x *EnqueueCommandResponse) GetEnqueuedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *EnqueueCommandResponse) GetOrderStatus() string {
+	if x != nil {
+		return x.OrderStatus
+	}
+	return ""
+}
+
+func (x *EnqueueCommandResponse) GetFilledQuantity() int64 {
+	if x != nil {
+		return x.FilledQuantity
+	}
+	return 0
+}
+
+func (x *EnqueueCommandResponse) GetRemainingQuantity() int64 {
+	if x != nil {
+		return x.RemainingQuantity
+	}
+	return 0
+}
+
+func (x *EnqueueCommandResponse) GetAvgFillPrice() *v1.Money {
+	if x != nil {
+		return x.AvgFillPrice
+	}
+	return nil
+}
+
+func (x *EnqueueCommandResponse) GetTrades() []*TradeSummary {
+	if x != nil {
+		return x.Trades
+	}
+	return nil
+}
+
+func (x *EnqueueCommandResponse) GetRejectionReason() string {
+	if x != nil {
+		return x.RejectionReason
+	}
+	return ""
+}
+
+func (x *EnqueueCommandResponse) GetDuplicate() bool {
+	if x != nil {
+		return x.Duplicate
+	}
+	return false
+}
+
+type SyntheticLevel struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Price         *v1.Money              `protobuf:"bytes,1,opt,name=price,proto3" json:"price,omitempty"`
+	Quantity      int64                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SyntheticLevel) Reset() {
+	*x = SyntheticLevel{}
+	mi := &file_matching_v1_matching_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SyntheticLevel) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SyntheticLevel) ProtoMessage() {}
+
+func (x *SyntheticLevel) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SyntheticLevel.ProtoReflect.Descriptor instead.
+func (*SyntheticLevel) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *SyntheticLevel) GetPrice() *v1.Money {
+	if x != nil {
+		return x.Price
+	}
+	return nil
+}
+
+func (x *SyntheticLevel) GetQuantity() int64 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+type UpdateSyntheticBookRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InstrumentId  string                 `protobuf:"bytes,1,opt,name=instrument_id,json=instrumentId,proto3" json:"instrument_id,omitempty"`
+	ExchangeId    string                 `protobuf:"bytes,2,opt,name=exchange_id,json=exchangeId,proto3" json:"exchange_id,omitempty"`
+	Symbol        string                 `protobuf:"bytes,3,opt,name=symbol,proto3" json:"symbol,omitempty"`
+	Currency      string                 `protobuf:"bytes,4,opt,name=currency,proto3" json:"currency,omitempty"`
+	Bids          []*SyntheticLevel      `protobuf:"bytes,5,rep,name=bids,proto3" json:"bids,omitempty"`
+	Asks          []*SyntheticLevel      `protobuf:"bytes,6,rep,name=asks,proto3" json:"asks,omitempty"`
+	Sequence      int64                  `protobuf:"varint,7,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateSyntheticBookRequest) Reset() {
+	*x = UpdateSyntheticBookRequest{}
+	mi := &file_matching_v1_matching_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateSyntheticBookRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateSyntheticBookRequest) ProtoMessage() {}
+
+func (x *UpdateSyntheticBookRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateSyntheticBookRequest.ProtoReflect.Descriptor instead.
+func (*UpdateSyntheticBookRequest) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *UpdateSyntheticBookRequest) GetInstrumentId() string {
+	if x != nil {
+		return x.InstrumentId
+	}
+	return ""
+}
+
+func (x *UpdateSyntheticBookRequest) GetExchangeId() string {
+	if x != nil {
+		return x.ExchangeId
+	}
+	return ""
+}
+
+func (x *UpdateSyntheticBookRequest) GetSymbol() string {
+	if x != nil {
+		return x.Symbol
+	}
+	return ""
+}
+
+func (x *UpdateSyntheticBookRequest) GetCurrency() string {
+	if x != nil {
+		return x.Currency
+	}
+	return ""
+}
+
+func (x *UpdateSyntheticBookRequest) GetBids() []*SyntheticLevel {
+	if x != nil {
+		return x.Bids
+	}
+	return nil
+}
+
+func (x *UpdateSyntheticBookRequest) GetAsks() []*SyntheticLevel {
+	if x != nil {
+		return x.Asks
+	}
+	return nil
+}
+
+func (x *UpdateSyntheticBookRequest) GetSequence() int64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+type UpdateSyntheticBookResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Updated       bool                   `protobuf:"varint,1,opt,name=updated,proto3" json:"updated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateSyntheticBookResponse) Reset() {
+	*x = UpdateSyntheticBookResponse{}
+	mi := &file_matching_v1_matching_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateSyntheticBookResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateSyntheticBookResponse) ProtoMessage() {}
+
+func (x *UpdateSyntheticBookResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateSyntheticBookResponse.ProtoReflect.Descriptor instead.
+func (*UpdateSyntheticBookResponse) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *UpdateSyntheticBookResponse) GetUpdated() bool {
+	if x != nil {
+		return x.Updated
+	}
+	return false
+}
+
+type EvaluatePriceTickRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	InstrumentId   string                 `protobuf:"bytes,1,opt,name=instrument_id,json=instrumentId,proto3" json:"instrument_id,omitempty"`
+	LastPrice      *v1.Money              `protobuf:"bytes,2,opt,name=last_price,json=lastPrice,proto3" json:"last_price,omitempty"`
+	SimulationTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=simulation_time,json=simulationTime,proto3" json:"simulation_time,omitempty"`
+	Sequence       int64                  `protobuf:"varint,4,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *EvaluatePriceTickRequest) Reset() {
+	*x = EvaluatePriceTickRequest{}
+	mi := &file_matching_v1_matching_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EvaluatePriceTickRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EvaluatePriceTickRequest) ProtoMessage() {}
+
+func (x *EvaluatePriceTickRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EvaluatePriceTickRequest.ProtoReflect.Descriptor instead.
+func (*EvaluatePriceTickRequest) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *EvaluatePriceTickRequest) GetInstrumentId() string {
+	if x != nil {
+		return x.InstrumentId
+	}
+	return ""
+}
+
+func (x *EvaluatePriceTickRequest) GetLastPrice() *v1.Money {
+	if x != nil {
+		return x.LastPrice
+	}
+	return nil
+}
+
+func (x *EvaluatePriceTickRequest) GetSimulationTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SimulationTime
+	}
+	return nil
+}
+
+func (x *EvaluatePriceTickRequest) GetSequence() int64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+type EvaluatePriceTickResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	TriggeredOrders int32                  `protobuf:"varint,1,opt,name=triggered_orders,json=triggeredOrders,proto3" json:"triggered_orders,omitempty"`
+	Trades          []*TradeSummary        `protobuf:"bytes,2,rep,name=trades,proto3" json:"trades,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *EvaluatePriceTickResponse) Reset() {
+	*x = EvaluatePriceTickResponse{}
+	mi := &file_matching_v1_matching_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EvaluatePriceTickResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EvaluatePriceTickResponse) ProtoMessage() {}
+
+func (x *EvaluatePriceTickResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EvaluatePriceTickResponse.ProtoReflect.Descriptor instead.
+func (*EvaluatePriceTickResponse) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *EvaluatePriceTickResponse) GetTriggeredOrders() int32 {
+	if x != nil {
+		return x.TriggeredOrders
+	}
+	return 0
+}
+
+func (x *EvaluatePriceTickResponse) GetTrades() []*TradeSummary {
+	if x != nil {
+		return x.Trades
+	}
+	return nil
+}
+
+type GetBookSnapshotRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ExchangeId    string                 `protobuf:"bytes,1,opt,name=exchange_id,json=exchangeId,proto3" json:"exchange_id,omitempty"`
+	Symbol        string                 `protobuf:"bytes,2,opt,name=symbol,proto3" json:"symbol,omitempty"`
+	Depth         int32                  `protobuf:"varint,3,opt,name=depth,proto3" json:"depth,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBookSnapshotRequest) Reset() {
+	*x = GetBookSnapshotRequest{}
+	mi := &file_matching_v1_matching_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBookSnapshotRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBookSnapshotRequest) ProtoMessage() {}
+
+func (x *GetBookSnapshotRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBookSnapshotRequest.ProtoReflect.Descriptor instead.
+func (*GetBookSnapshotRequest) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *GetBookSnapshotRequest) GetExchangeId() string {
+	if x != nil {
+		return x.ExchangeId
+	}
+	return ""
+}
+
+func (x *GetBookSnapshotRequest) GetSymbol() string {
+	if x != nil {
+		return x.Symbol
+	}
+	return ""
+}
+
+func (x *GetBookSnapshotRequest) GetDepth() int32 {
+	if x != nil {
+		return x.Depth
+	}
+	return 0
+}
+
+type BookDepthLevel struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Price             *v1.Money              `protobuf:"bytes,1,opt,name=price,proto3" json:"price,omitempty"`
+	UserQuantity      int64                  `protobuf:"varint,2,opt,name=user_quantity,json=userQuantity,proto3" json:"user_quantity,omitempty"`
+	SyntheticQuantity int64                  `protobuf:"varint,3,opt,name=synthetic_quantity,json=syntheticQuantity,proto3" json:"synthetic_quantity,omitempty"`
+	TotalQuantity     int64                  `protobuf:"varint,4,opt,name=total_quantity,json=totalQuantity,proto3" json:"total_quantity,omitempty"`
+	OrderCount        int32                  `protobuf:"varint,5,opt,name=order_count,json=orderCount,proto3" json:"order_count,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BookDepthLevel) Reset() {
+	*x = BookDepthLevel{}
+	mi := &file_matching_v1_matching_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BookDepthLevel) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BookDepthLevel) ProtoMessage() {}
+
+func (x *BookDepthLevel) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BookDepthLevel.ProtoReflect.Descriptor instead.
+func (*BookDepthLevel) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *BookDepthLevel) GetPrice() *v1.Money {
+	if x != nil {
+		return x.Price
+	}
+	return nil
+}
+
+func (x *BookDepthLevel) GetUserQuantity() int64 {
+	if x != nil {
+		return x.UserQuantity
+	}
+	return 0
+}
+
+func (x *BookDepthLevel) GetSyntheticQuantity() int64 {
+	if x != nil {
+		return x.SyntheticQuantity
+	}
+	return 0
+}
+
+func (x *BookDepthLevel) GetTotalQuantity() int64 {
+	if x != nil {
+		return x.TotalQuantity
+	}
+	return 0
+}
+
+func (x *BookDepthLevel) GetOrderCount() int32 {
+	if x != nil {
+		return x.OrderCount
+	}
+	return 0
+}
+
+type GetBookSnapshotResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InstrumentId  string                 `protobuf:"bytes,1,opt,name=instrument_id,json=instrumentId,proto3" json:"instrument_id,omitempty"`
+	LastSequence  int64                  `protobuf:"varint,2,opt,name=last_sequence,json=lastSequence,proto3" json:"last_sequence,omitempty"`
+	Bids          []*BookDepthLevel      `protobuf:"bytes,3,rep,name=bids,proto3" json:"bids,omitempty"`
+	Asks          []*BookDepthLevel      `protobuf:"bytes,4,rep,name=asks,proto3" json:"asks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBookSnapshotResponse) Reset() {
+	*x = GetBookSnapshotResponse{}
+	mi := &file_matching_v1_matching_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBookSnapshotResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBookSnapshotResponse) ProtoMessage() {}
+
+func (x *GetBookSnapshotResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_matching_v1_matching_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBookSnapshotResponse.ProtoReflect.Descriptor instead.
+func (*GetBookSnapshotResponse) Descriptor() ([]byte, []int) {
+	return file_matching_v1_matching_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetBookSnapshotResponse) GetInstrumentId() string {
+	if x != nil {
+		return x.InstrumentId
+	}
+	return ""
+}
+
+func (x *GetBookSnapshotResponse) GetLastSequence() int64 {
+	if x != nil {
+		return x.LastSequence
+	}
+	return 0
+}
+
+func (x *GetBookSnapshotResponse) GetBids() []*BookDepthLevel {
+	if x != nil {
+		return x.Bids
+	}
+	return nil
+}
+
+func (x *GetBookSnapshotResponse) GetAsks() []*BookDepthLevel {
+	if x != nil {
+		return x.Asks
+	}
+	return nil
+}
+
 var File_matching_v1_matching_proto protoreflect.FileDescriptor
 
 const file_matching_v1_matching_proto_rawDesc = "" +
 	"\n" +
-	"\x1amatching/v1/matching.proto\x12\x11tickr.matching.v1\x1a\x15common/v1/money.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x97\x02\n" +
+	"\x1amatching/v1/matching.proto\x12\x11tickr.matching.v1\x1a\x15common/v1/money.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe6\x04\n" +
 	"\x15EnqueueCommandRequest\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x19\n" +
@@ -241,20 +1016,102 @@ const file_matching_v1_matching_proto_rawDesc = "" +
 	"\x06symbol\x18\x04 \x01(\tR\x06symbol\x12A\n" +
 	"\fcommand_type\x18\x05 \x01(\x0e2\x1e.tickr.matching.v1.CommandTypeR\vcommandType\x12\x1a\n" +
 	"\bquantity\x18\x06 \x01(\x03R\bquantity\x12,\n" +
-	"\x05price\x18\a \x01(\v2\x16.tickr.common.v1.MoneyR\x05price\"\x90\x01\n" +
+	"\x05price\x18\a \x01(\v2\x16.tickr.common.v1.MoneyR\x05price\x12\x17\n" +
+	"\auser_id\x18\b \x01(\tR\x06userId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\t \x01(\tR\taccountId\x12\x12\n" +
+	"\x04side\x18\n" +
+	" \x01(\tR\x04side\x12\x1d\n" +
+	"\n" +
+	"order_type\x18\v \x01(\tR\torderType\x12\"\n" +
+	"\rtime_in_force\x18\f \x01(\tR\vtimeInForce\x125\n" +
+	"\n" +
+	"stop_price\x18\r \x01(\v2\x16.tickr.common.v1.MoneyR\tstopPrice\x12%\n" +
+	"\x0ereservation_id\x18\x0e \x01(\tR\rreservationId\x129\n" +
+	"\n" +
+	"expires_at\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12%\n" +
+	"\x0ecorrelation_id\x18\x10 \x01(\tR\rcorrelationId\"\xe0\x03\n" +
+	"\fTradeSummary\x12\x19\n" +
+	"\btrade_id\x18\x01 \x01(\tR\atradeId\x12#\n" +
+	"\rinstrument_id\x18\x02 \x01(\tR\finstrumentId\x12%\n" +
+	"\x0ematch_sequence\x18\x03 \x01(\x03R\rmatchSequence\x12,\n" +
+	"\x05price\x18\x04 \x01(\v2\x16.tickr.common.v1.MoneyR\x05price\x12\x1a\n" +
+	"\bquantity\x18\x05 \x01(\x03R\bquantity\x12 \n" +
+	"\fbuy_order_id\x18\x06 \x01(\tR\n" +
+	"buyOrderId\x12\"\n" +
+	"\rsell_order_id\x18\a \x01(\tR\vsellOrderId\x12\"\n" +
+	"\rbuyer_user_id\x18\b \x01(\tR\vbuyerUserId\x12$\n" +
+	"\x0eseller_user_id\x18\t \x01(\tR\fsellerUserId\x12+\n" +
+	"\x11counterparty_type\x18\n" +
+	" \x01(\tR\x10counterpartyType\x12%\n" +
+	"\x0eliquidity_role\x18\v \x01(\tR\rliquidityRole\x12;\n" +
+	"\vexecuted_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"executedAt\"\xcb\x03\n" +
 	"\x16EnqueueCommandResponse\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1a\n" +
 	"\baccepted\x18\x02 \x01(\bR\baccepted\x12;\n" +
 	"\venqueued_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"enqueuedAt*v\n" +
+	"enqueuedAt\x12!\n" +
+	"\forder_status\x18\x04 \x01(\tR\vorderStatus\x12'\n" +
+	"\x0ffilled_quantity\x18\x05 \x01(\x03R\x0efilledQuantity\x12-\n" +
+	"\x12remaining_quantity\x18\x06 \x01(\x03R\x11remainingQuantity\x12<\n" +
+	"\x0eavg_fill_price\x18\a \x01(\v2\x16.tickr.common.v1.MoneyR\favgFillPrice\x127\n" +
+	"\x06trades\x18\b \x03(\v2\x1f.tickr.matching.v1.TradeSummaryR\x06trades\x12)\n" +
+	"\x10rejection_reason\x18\t \x01(\tR\x0frejectionReason\x12\x1c\n" +
+	"\tduplicate\x18\n" +
+	" \x01(\bR\tduplicate\"Z\n" +
+	"\x0eSyntheticLevel\x12,\n" +
+	"\x05price\x18\x01 \x01(\v2\x16.tickr.common.v1.MoneyR\x05price\x12\x1a\n" +
+	"\bquantity\x18\x02 \x01(\x03R\bquantity\"\xa0\x02\n" +
+	"\x1aUpdateSyntheticBookRequest\x12#\n" +
+	"\rinstrument_id\x18\x01 \x01(\tR\finstrumentId\x12\x1f\n" +
+	"\vexchange_id\x18\x02 \x01(\tR\n" +
+	"exchangeId\x12\x16\n" +
+	"\x06symbol\x18\x03 \x01(\tR\x06symbol\x12\x1a\n" +
+	"\bcurrency\x18\x04 \x01(\tR\bcurrency\x125\n" +
+	"\x04bids\x18\x05 \x03(\v2!.tickr.matching.v1.SyntheticLevelR\x04bids\x125\n" +
+	"\x04asks\x18\x06 \x03(\v2!.tickr.matching.v1.SyntheticLevelR\x04asks\x12\x1a\n" +
+	"\bsequence\x18\a \x01(\x03R\bsequence\"7\n" +
+	"\x1bUpdateSyntheticBookResponse\x12\x18\n" +
+	"\aupdated\x18\x01 \x01(\bR\aupdated\"\xd7\x01\n" +
+	"\x18EvaluatePriceTickRequest\x12#\n" +
+	"\rinstrument_id\x18\x01 \x01(\tR\finstrumentId\x125\n" +
+	"\n" +
+	"last_price\x18\x02 \x01(\v2\x16.tickr.common.v1.MoneyR\tlastPrice\x12C\n" +
+	"\x0fsimulation_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x0esimulationTime\x12\x1a\n" +
+	"\bsequence\x18\x04 \x01(\x03R\bsequence\"\x7f\n" +
+	"\x19EvaluatePriceTickResponse\x12)\n" +
+	"\x10triggered_orders\x18\x01 \x01(\x05R\x0ftriggeredOrders\x127\n" +
+	"\x06trades\x18\x02 \x03(\v2\x1f.tickr.matching.v1.TradeSummaryR\x06trades\"g\n" +
+	"\x16GetBookSnapshotRequest\x12\x1f\n" +
+	"\vexchange_id\x18\x01 \x01(\tR\n" +
+	"exchangeId\x12\x16\n" +
+	"\x06symbol\x18\x02 \x01(\tR\x06symbol\x12\x14\n" +
+	"\x05depth\x18\x03 \x01(\x05R\x05depth\"\xda\x01\n" +
+	"\x0eBookDepthLevel\x12,\n" +
+	"\x05price\x18\x01 \x01(\v2\x16.tickr.common.v1.MoneyR\x05price\x12#\n" +
+	"\ruser_quantity\x18\x02 \x01(\x03R\fuserQuantity\x12-\n" +
+	"\x12synthetic_quantity\x18\x03 \x01(\x03R\x11syntheticQuantity\x12%\n" +
+	"\x0etotal_quantity\x18\x04 \x01(\x03R\rtotalQuantity\x12\x1f\n" +
+	"\vorder_count\x18\x05 \x01(\x05R\n" +
+	"orderCount\"\xd1\x01\n" +
+	"\x17GetBookSnapshotResponse\x12#\n" +
+	"\rinstrument_id\x18\x01 \x01(\tR\finstrumentId\x12#\n" +
+	"\rlast_sequence\x18\x02 \x01(\x03R\flastSequence\x125\n" +
+	"\x04bids\x18\x03 \x03(\v2!.tickr.matching.v1.BookDepthLevelR\x04bids\x125\n" +
+	"\x04asks\x18\x04 \x03(\v2!.tickr.matching.v1.BookDepthLevelR\x04asks*\x8f\x01\n" +
 	"\vCommandType\x12\x1c\n" +
 	"\x18COMMAND_TYPE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13COMMAND_TYPE_SUBMIT\x10\x01\x12\x17\n" +
 	"\x13COMMAND_TYPE_CANCEL\x10\x02\x12\x17\n" +
-	"\x13COMMAND_TYPE_MODIFY\x10\x032x\n" +
+	"\x13COMMAND_TYPE_MODIFY\x10\x03\x12\x17\n" +
+	"\x13COMMAND_TYPE_EXPIRE\x10\x042\xc8\x03\n" +
 	"\x0fMatchingService\x12e\n" +
-	"\x0eEnqueueCommand\x12(.tickr.matching.v1.EnqueueCommandRequest\x1a).tickr.matching.v1.EnqueueCommandResponseB\xb8\x01\n" +
+	"\x0eEnqueueCommand\x12(.tickr.matching.v1.EnqueueCommandRequest\x1a).tickr.matching.v1.EnqueueCommandResponse\x12t\n" +
+	"\x13UpdateSyntheticBook\x12-.tickr.matching.v1.UpdateSyntheticBookRequest\x1a..tickr.matching.v1.UpdateSyntheticBookResponse\x12n\n" +
+	"\x11EvaluatePriceTick\x12+.tickr.matching.v1.EvaluatePriceTickRequest\x1a,.tickr.matching.v1.EvaluatePriceTickResponse\x12h\n" +
+	"\x0fGetBookSnapshot\x12).tickr.matching.v1.GetBookSnapshotRequest\x1a*.tickr.matching.v1.GetBookSnapshotResponseB\xb8\x01\n" +
 	"\x15com.tickr.matching.v1B\rMatchingProtoP\x01Z*tickr/shared/gen/go/matching/v1;matchingv1\xa2\x02\x03TMX\xaa\x02\x11Tickr.Matching.V1\xca\x02\x11Tickr\\Matching\\V1\xe2\x02\x1dTickr\\Matching\\V1\\GPBMetadata\xea\x02\x13Tickr::Matching::V1b\x06proto3"
 
 var (
@@ -270,25 +1127,55 @@ func file_matching_v1_matching_proto_rawDescGZIP() []byte {
 }
 
 var file_matching_v1_matching_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_matching_v1_matching_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_matching_v1_matching_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_matching_v1_matching_proto_goTypes = []any{
-	(CommandType)(0),               // 0: tickr.matching.v1.CommandType
-	(*EnqueueCommandRequest)(nil),  // 1: tickr.matching.v1.EnqueueCommandRequest
-	(*EnqueueCommandResponse)(nil), // 2: tickr.matching.v1.EnqueueCommandResponse
-	(*v1.Money)(nil),               // 3: tickr.common.v1.Money
-	(*timestamppb.Timestamp)(nil),  // 4: google.protobuf.Timestamp
+	(CommandType)(0),                    // 0: tickr.matching.v1.CommandType
+	(*EnqueueCommandRequest)(nil),       // 1: tickr.matching.v1.EnqueueCommandRequest
+	(*TradeSummary)(nil),                // 2: tickr.matching.v1.TradeSummary
+	(*EnqueueCommandResponse)(nil),      // 3: tickr.matching.v1.EnqueueCommandResponse
+	(*SyntheticLevel)(nil),              // 4: tickr.matching.v1.SyntheticLevel
+	(*UpdateSyntheticBookRequest)(nil),  // 5: tickr.matching.v1.UpdateSyntheticBookRequest
+	(*UpdateSyntheticBookResponse)(nil), // 6: tickr.matching.v1.UpdateSyntheticBookResponse
+	(*EvaluatePriceTickRequest)(nil),    // 7: tickr.matching.v1.EvaluatePriceTickRequest
+	(*EvaluatePriceTickResponse)(nil),   // 8: tickr.matching.v1.EvaluatePriceTickResponse
+	(*GetBookSnapshotRequest)(nil),      // 9: tickr.matching.v1.GetBookSnapshotRequest
+	(*BookDepthLevel)(nil),              // 10: tickr.matching.v1.BookDepthLevel
+	(*GetBookSnapshotResponse)(nil),     // 11: tickr.matching.v1.GetBookSnapshotResponse
+	(*v1.Money)(nil),                    // 12: tickr.common.v1.Money
+	(*timestamppb.Timestamp)(nil),       // 13: google.protobuf.Timestamp
 }
 var file_matching_v1_matching_proto_depIdxs = []int32{
-	0, // 0: tickr.matching.v1.EnqueueCommandRequest.command_type:type_name -> tickr.matching.v1.CommandType
-	3, // 1: tickr.matching.v1.EnqueueCommandRequest.price:type_name -> tickr.common.v1.Money
-	4, // 2: tickr.matching.v1.EnqueueCommandResponse.enqueued_at:type_name -> google.protobuf.Timestamp
-	1, // 3: tickr.matching.v1.MatchingService.EnqueueCommand:input_type -> tickr.matching.v1.EnqueueCommandRequest
-	2, // 4: tickr.matching.v1.MatchingService.EnqueueCommand:output_type -> tickr.matching.v1.EnqueueCommandResponse
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	0,  // 0: tickr.matching.v1.EnqueueCommandRequest.command_type:type_name -> tickr.matching.v1.CommandType
+	12, // 1: tickr.matching.v1.EnqueueCommandRequest.price:type_name -> tickr.common.v1.Money
+	12, // 2: tickr.matching.v1.EnqueueCommandRequest.stop_price:type_name -> tickr.common.v1.Money
+	13, // 3: tickr.matching.v1.EnqueueCommandRequest.expires_at:type_name -> google.protobuf.Timestamp
+	12, // 4: tickr.matching.v1.TradeSummary.price:type_name -> tickr.common.v1.Money
+	13, // 5: tickr.matching.v1.TradeSummary.executed_at:type_name -> google.protobuf.Timestamp
+	13, // 6: tickr.matching.v1.EnqueueCommandResponse.enqueued_at:type_name -> google.protobuf.Timestamp
+	12, // 7: tickr.matching.v1.EnqueueCommandResponse.avg_fill_price:type_name -> tickr.common.v1.Money
+	2,  // 8: tickr.matching.v1.EnqueueCommandResponse.trades:type_name -> tickr.matching.v1.TradeSummary
+	12, // 9: tickr.matching.v1.SyntheticLevel.price:type_name -> tickr.common.v1.Money
+	4,  // 10: tickr.matching.v1.UpdateSyntheticBookRequest.bids:type_name -> tickr.matching.v1.SyntheticLevel
+	4,  // 11: tickr.matching.v1.UpdateSyntheticBookRequest.asks:type_name -> tickr.matching.v1.SyntheticLevel
+	12, // 12: tickr.matching.v1.EvaluatePriceTickRequest.last_price:type_name -> tickr.common.v1.Money
+	13, // 13: tickr.matching.v1.EvaluatePriceTickRequest.simulation_time:type_name -> google.protobuf.Timestamp
+	2,  // 14: tickr.matching.v1.EvaluatePriceTickResponse.trades:type_name -> tickr.matching.v1.TradeSummary
+	12, // 15: tickr.matching.v1.BookDepthLevel.price:type_name -> tickr.common.v1.Money
+	10, // 16: tickr.matching.v1.GetBookSnapshotResponse.bids:type_name -> tickr.matching.v1.BookDepthLevel
+	10, // 17: tickr.matching.v1.GetBookSnapshotResponse.asks:type_name -> tickr.matching.v1.BookDepthLevel
+	1,  // 18: tickr.matching.v1.MatchingService.EnqueueCommand:input_type -> tickr.matching.v1.EnqueueCommandRequest
+	5,  // 19: tickr.matching.v1.MatchingService.UpdateSyntheticBook:input_type -> tickr.matching.v1.UpdateSyntheticBookRequest
+	7,  // 20: tickr.matching.v1.MatchingService.EvaluatePriceTick:input_type -> tickr.matching.v1.EvaluatePriceTickRequest
+	9,  // 21: tickr.matching.v1.MatchingService.GetBookSnapshot:input_type -> tickr.matching.v1.GetBookSnapshotRequest
+	3,  // 22: tickr.matching.v1.MatchingService.EnqueueCommand:output_type -> tickr.matching.v1.EnqueueCommandResponse
+	6,  // 23: tickr.matching.v1.MatchingService.UpdateSyntheticBook:output_type -> tickr.matching.v1.UpdateSyntheticBookResponse
+	8,  // 24: tickr.matching.v1.MatchingService.EvaluatePriceTick:output_type -> tickr.matching.v1.EvaluatePriceTickResponse
+	11, // 25: tickr.matching.v1.MatchingService.GetBookSnapshot:output_type -> tickr.matching.v1.GetBookSnapshotResponse
+	22, // [22:26] is the sub-list for method output_type
+	18, // [18:22] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_matching_v1_matching_proto_init() }
@@ -302,7 +1189,7 @@ func file_matching_v1_matching_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_matching_v1_matching_proto_rawDesc), len(file_matching_v1_matching_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   2,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

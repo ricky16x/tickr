@@ -70,12 +70,25 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 	defer userUpstream.Close()
 
 	ledgerFake := &fakeLedgerClient{}
+	orderUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-User-ID") != "" {
+			t.Fatalf("spoofed X-User-ID header forwarded to order-service")
+		}
+		if r.Header.Get("X-Verified-User-ID") != "user-real-42" {
+			t.Fatalf("expected X-Verified-User-ID=user-real-42, got %q", r.Header.Get("X-Verified-User-ID"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"order_id":"ord-1","status":"OPEN"}`))
+	}))
+	defer orderUpstream.Close()
+
 	h := server.NewGatewayHandler(server.GatewayConfig{
-		MarketDataHTTPURL:  marketUpstream.URL,
-		UserServiceHTTPURL: userUpstream.URL,
-		LedgerClient:       ledgerFake,
-		Tokens:             tm,
-		Hub:                hub,
+		MarketDataHTTPURL:   marketUpstream.URL,
+		UserServiceHTTPURL:  userUpstream.URL,
+		OrderServiceHTTPURL: orderUpstream.URL,
+		LedgerClient:        ledgerFake,
+		Tokens:              tm,
+		Hub:                 hub,
 	})
 
 	// 1. Public market endpoint accessible anonymously
@@ -171,5 +184,52 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 	var subAck ws.Event
 	if err := authConn.ReadJSON(&subAck); err != nil || subAck.Type != "subscription.updated" {
 		t.Fatalf("expected subscription.updated for authenticated WS, got %+v err=%v", subAck, err)
+	}
+
+	// 5. /api/v1/orders rejects unauthenticated 401 and forwards authenticated with verified identity
+	unauthOrd := httptest.NewRecorder()
+	h.ServeHTTP(unauthOrd, httptest.NewRequest(http.MethodGet, "/api/v1/orders", nil))
+	if unauthOrd.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/v1/orders, got %d", unauthOrd.Code)
+	}
+	ordReq := httptest.NewRequest(http.MethodGet, "/api/v1/orders", nil)
+	ordReq.Header.Set("Authorization", "Bearer "+tok)
+	ordReq.Header.Set("X-User-ID", "spoofed-victim")
+	ordRec := httptest.NewRecorder()
+	h.ServeHTTP(ordRec, ordReq)
+	if ordRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authenticated /api/v1/orders, got %d", ordRec.Code)
+	}
+
+	// 6. /ws/v1/orders requires valid JWT and isolates BroadcastToUser strictly
+	ordersWSURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/ws/v1/orders"
+	_, ordWSResp, ordWSErr := websocket.DefaultDialer.Dial(ordersWSURL, nil)
+	if ordWSErr == nil || ordWSResp == nil || ordWSResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on anonymous /ws/v1/orders, got resp=%v err=%v", ordWSResp, ordWSErr)
+	}
+	tokOther, _, _ := tm.IssueAccessToken("user-other-99", "other@tickr.dev", []string{"USER"})
+	ordConnA, _, err := websocket.DefaultDialer.Dial(ordersWSURL+"?token="+tok, nil)
+	if err != nil {
+		t.Fatalf("dial ordConnA: %v", err)
+	}
+	defer ordConnA.Close()
+	_ = ordConnA.ReadJSON(&ack)
+	ordConnB, _, err := websocket.DefaultDialer.Dial(ordersWSURL+"?token="+tokOther, nil)
+	if err != nil {
+		t.Fatalf("dial ordConnB: %v", err)
+	}
+	defer ordConnB.Close()
+	_ = ordConnB.ReadJSON(&ack)
+
+	hub.BroadcastToUser("user-real-42", ws.Event{Type: "trading.orders.accepted", Version: 1, Data: map[string]string{"order_id": "ord-secret-a"}})
+	_ = ordConnA.SetReadDeadline(time.Now().Add(time.Second))
+	var evA ws.Event
+	if err := ordConnA.ReadJSON(&evA); err != nil || evA.Type != "trading.orders.accepted" {
+		t.Fatalf("expected private order event on user A WS, got %+v err=%v", evA, err)
+	}
+	_ = ordConnB.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	var evB ws.Event
+	if err := ordConnB.ReadJSON(&evB); err == nil {
+		t.Fatalf("user B leaked user A private order event: %+v", evB)
 	}
 }

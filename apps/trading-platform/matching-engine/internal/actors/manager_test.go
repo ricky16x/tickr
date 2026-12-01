@@ -1,0 +1,217 @@
+package actors_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"tickr/apps/trading-platform/matching-engine/internal/actors"
+	"tickr/apps/trading-platform/matching-engine/internal/matching"
+	"tickr/apps/trading-platform/matching-engine/internal/orderbook"
+)
+
+func TestActorsConcurrentMultiInstrumentAndCancellationRace(t *testing.T) {
+	mgr := actors.NewManager(context.Background(), actors.Config{QueueSize: 512, SnapshotInterval: 25})
+	defer mgr.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	instruments := []string{"NSE-SIM:RELIANCE", "NSE-SIM:TCS", "US-SIM:AAPL", "US-SIM:NVDA"}
+
+	var wg sync.WaitGroup
+	var accepted atomic.Int64
+	for _, inst := range instruments {
+		for i := range 25 {
+			wg.Go(func() {
+				side := orderbook.SideBuy
+				px := int64(10000 + i*5)
+				if i%2 == 1 {
+					side = orderbook.SideSell
+					px = int64(10010 + i*5)
+				}
+				ordID := fmt.Sprintf("%s-ord-%d", inst, i)
+				res, err := mgr.Dispatch(ctx, matching.Command{
+					CommandID:    "cmd-" + ordID,
+					Type:         matching.CmdSubmit,
+					InstrumentID: inst,
+					ExchangeID:   "NSE-SIM",
+					Symbol:       "SYM",
+					Currency:     "INR",
+					OrderID:      ordID,
+					UserID:       "user-1",
+					AccountID:    "acct-1",
+					Side:         side,
+					OrderType:    orderbook.OrderTypeLimit,
+					Quantity:     10,
+					PriceMinor:   px,
+					Now:          now,
+				})
+				if err == nil && res.Accepted {
+					accepted.Add(1)
+				}
+				if i%5 == 0 {
+					_, _, _ = mgr.Depth(ctx, inst, 5)
+					_, _ = mgr.Dispatch(ctx, matching.Command{
+						CommandID:    "cxl-" + ordID,
+						Type:         matching.CmdCancel,
+						InstrumentID: inst,
+						OrderID:      ordID,
+						Now:          now,
+					})
+				}
+			})
+		}
+	}
+	wg.Wait()
+
+	if accepted.Load() != 100 {
+		t.Fatalf("expected all 100 concurrent commands accepted across 4 instruments, got %d", accepted.Load())
+	}
+
+	for _, snap := range mgr.ExportSnapshots() {
+		bk, err := orderbook.RestoreSnapshot(snap.Book)
+		if err != nil {
+			t.Fatalf("restore snapshot %s: %v", snap.InstrumentID, err)
+		}
+		if err := bk.VerifyInvariants(); err != nil {
+			t.Fatalf("book invariant failed for %s: %v", snap.InstrumentID, err)
+		}
+	}
+}
+
+type blockingPersister struct {
+	started chan struct{}
+	once    sync.Once
+	gate    chan struct{}
+	failErr error
+}
+
+func (b *blockingPersister) PersistCommandResult(ctx context.Context, _ matching.Command, _ matching.CommandResult, _ *matching.EngineSnapshot) error {
+	if b.started != nil {
+		b.once.Do(func() { close(b.started) })
+	}
+	if b.failErr != nil {
+		return b.failErr
+	}
+	select {
+	case <-b.gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestActorQueueSaturationBackpressure(t *testing.T) {
+	baseGoroutines := runtime.NumGoroutine()
+
+	started := make(chan struct{})
+	gate := make(chan struct{})
+	mgr := actors.NewManager(context.Background(), actors.Config{
+		QueueSize: 1,
+		Persister: &blockingPersister{started: started, gate: gate},
+	})
+
+	// 1. First command enters runActor and blocks inside blockingPersister.
+	done1 := make(chan error, 1)
+	go func() {
+		_, err := mgr.Dispatch(context.Background(), matching.Command{
+			CommandID: "q1", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:TCS", OrderID: "o1",
+			Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 1, PriceMinor: 10000,
+		})
+		done1 <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for q1 to reach persister")
+	}
+
+	// 2. Second command fills the bounded inbox (capacity=1).
+	done2 := make(chan error, 1)
+	enqueued2 := make(chan struct{})
+	go func() {
+		close(enqueued2)
+		_, err := mgr.Dispatch(context.Background(), matching.Command{
+			CommandID: "q2", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:TCS", OrderID: "o2",
+			Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 1, PriceMinor: 10000,
+		})
+		done2 <- err
+	}()
+	<-enqueued2
+	// Give done2 goroutine a moment to push q2 into the 1-slot inbox.
+	deadline := time.Now().Add(time.Second)
+	var err error
+	for time.Now().Before(deadline) {
+		_, err = mgr.Dispatch(context.Background(), matching.Command{
+			CommandID: "q3", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:TCS", OrderID: "o3",
+			Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 1, PriceMinor: 10000,
+		})
+		if errors.Is(err, actors.ErrQueueFull) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !errors.Is(err, actors.ErrQueueFull) {
+		t.Fatalf("expected ErrQueueFull under queue saturation, got %v", err)
+	}
+
+	// 3. Close while gate is still open: must cancel in-flight persistence immediately,
+	// drain q2 deterministically, and finish Close() cleanly without deadlocking.
+	closeDone := make(chan struct{})
+	go func() {
+		mgr.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Manager.Close() deadlocked while in-flight PersistCommandResult was blocked")
+	}
+
+	// Neither q1 (cancelled persistence) nor q2 (unprocessed queued command) may report success.
+	if err1 := <-done1; err1 == nil {
+		t.Fatal("expected error for q1 cancelled during Close, got nil")
+	}
+	if err2 := <-done2; !errors.Is(err2, actors.ErrManagerClosed) {
+		t.Fatalf("expected ErrManagerClosed for queued q2 during Close, got %v", err2)
+	}
+	close(gate)
+
+	// Allow runtime scheduler briefly to park/reap exited goroutines and verify no leaks.
+	leakDeadline := time.Now().Add(500 * time.Millisecond)
+	for runtime.NumGoroutine() > baseGoroutines+1 && time.Now().Before(leakDeadline) {
+		runtime.Gosched()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if after := runtime.NumGoroutine(); after > baseGoroutines+1 {
+		t.Fatalf("goroutine leak after Close(): before=%d after=%d", baseGoroutines, after)
+	}
+}
+
+func TestActorPersistenceFailureRollbackAndShutdownDrain(t *testing.T) {
+	failErr := errors.New("simulated db commit failure")
+	mgr := actors.NewManager(context.Background(), actors.Config{
+		QueueSize: 4,
+		Persister: &blockingPersister{failErr: failErr},
+	})
+	defer mgr.Close()
+
+	_, err := mgr.Dispatch(context.Background(), matching.Command{
+		CommandID: "fail-1", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:INFY", OrderID: "ord-fail",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 185000,
+	})
+	if err == nil {
+		t.Fatal("expected persistence error to fail Dispatch")
+	}
+
+	// Rolled-back book must NOT retain ord-fail in memory.
+	depth, seq, ok := mgr.Depth(context.Background(), "NSE-SIM:INFY", 5)
+	if !ok || seq != 0 || len(depth.Bids) != 0 {
+		t.Fatalf("expected rolled-back empty book seq=0 after persist error, got ok=%v seq=%d depth=%+v", ok, seq, depth)
+	}
+}

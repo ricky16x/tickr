@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -18,17 +19,20 @@ import (
 	"tickr/pkg/metrics"
 	"tickr/pkg/money"
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
+	matchingv1 "tickr/shared/gen/go/matching/v1"
 )
 
 // GatewayConfig wires downstream upstreams and auth configuration for api-gateway.
 type GatewayConfig struct {
-	MarketDataHTTPURL  string
-	UserServiceHTTPURL string
-	LedgerClient       ledgerv1.LedgerServiceClient
-	Tokens             *pkgauth.TokenManager
-	Hub                *ws.Hub
-	Probe              *health.Probe
-	Metrics            *metrics.Registry
+	MarketDataHTTPURL   string
+	UserServiceHTTPURL  string
+	OrderServiceHTTPURL string
+	LedgerClient        ledgerv1.LedgerServiceClient
+	MatchingClient      matchingv1.MatchingServiceClient
+	Tokens              *pkgauth.TokenManager
+	Hub                 *ws.Hub
+	Probe               *health.Probe
+	Metrics             *metrics.Registry
 }
 
 type accountBalanceDTO struct {
@@ -94,13 +98,94 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 		}
 	}
 
+	var orderProxy *httputil.ReverseProxy
+	if cfg.OrderServiceHTTPURL != "" {
+		if target, err := url.Parse(cfg.OrderServiceHTTPURL); err == nil {
+			orderProxy = sanitizeReverseProxy(target)
+		}
+	}
+
+	orderHandler := requireJWT(cfg.Tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
+		if orderProxy == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "order service unavailable")
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), verifiedUserIDCtxKey{}, claims.UserID))
+		orderProxy.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/api/v1/orders", orderHandler)
+	mux.HandleFunc("/api/v1/orders/", orderHandler)
+
+	mux.HandleFunc("GET /ws/v1/orders", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Hub == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "websocket hub unavailable")
+			return
+		}
+		tok, hasTok := extractOptionalWSToken(r)
+		if !hasTok || cfg.Tokens == nil {
+			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+			return
+		}
+		claims, err := cfg.Tokens.VerifyAccessToken(tok)
+		if err != nil {
+			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
+			return
+		}
+		cfg.Hub.ServeWS(w, r, claims.UserID)
+	})
+
+	mux.HandleFunc("GET /api/v1/matching/book/{exchange}/{symbol}", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.MatchingClient == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "matching engine unavailable")
+			return
+		}
+		depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
+		resp, err := cfg.MatchingClient.GetBookSnapshot(r.Context(), &matchingv1.GetBookSnapshotRequest{
+			ExchangeId: r.PathValue("exchange"),
+			Symbol:     r.PathValue("symbol"),
+			Depth:      int32(depth),
+		})
+		if err != nil {
+			writeGatewayError(w, apperrors.HTTPStatusFromError(err), "MATCHING_ERROR", "failed to fetch matching book snapshot")
+			return
+		}
+		type lvlDTO struct {
+			Price             string `json:"price"`
+			PriceMinor        int64  `json:"price_minor"`
+			UserQuantity      int64  `json:"user_quantity"`
+			SyntheticQuantity int64  `json:"synthetic_quantity"`
+			TotalQuantity     int64  `json:"total_quantity"`
+			OrderCount        int32  `json:"order_count"`
+		}
+		convert := func(in []*matchingv1.BookDepthLevel) []lvlDTO {
+			out := make([]lvlDTO, 0, len(in))
+			for _, l := range in {
+				cur := money.Currency(l.GetPrice().GetCurrency())
+				out = append(out, lvlDTO{
+					Price:             (money.Money{MinorUnits: l.GetPrice().GetMinorUnits(), Currency: cur}).DecimalString(),
+					PriceMinor:        l.GetPrice().GetMinorUnits(),
+					UserQuantity:      l.GetUserQuantity(),
+					SyntheticQuantity: l.GetSyntheticQuantity(),
+					TotalQuantity:     l.GetTotalQuantity(),
+					OrderCount:        l.GetOrderCount(),
+				})
+			}
+			return out
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"instrument_id": resp.GetInstrumentId(),
+			"last_sequence": resp.GetLastSequence(),
+			"bids":          convert(resp.GetBids()),
+			"asks":          convert(resp.GetAsks()),
+		})
+	})
+
 	mux.HandleFunc("GET /api/v1/users/me", requireJWT(cfg.Tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
 		if userProxy == nil {
 			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "user service unavailable")
 			return
 		}
-		r = r.Clone(r.Context())
-		r.Header.Set("X-Verified-User-ID", claims.UserID)
+		r = r.WithContext(context.WithValue(r.Context(), verifiedUserIDCtxKey{}, claims.UserID))
 		userProxy.ServeHTTP(w, r)
 	}))
 
@@ -197,6 +282,8 @@ func extractOptionalWSToken(r *http.Request) (string, bool) {
 	return "", false
 }
 
+type verifiedUserIDCtxKey struct{}
+
 func sanitizeReverseProxy(target *url.URL) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -206,6 +293,9 @@ func sanitizeReverseProxy(target *url.URL) *httputil.ReverseProxy {
 			pr.Out.Header.Del("X-User-ID")
 			pr.Out.Header.Del("X-Verified-User-ID")
 			pr.Out.Header.Del("X-User-Roles")
+			if uid, ok := pr.In.Context().Value(verifiedUserIDCtxKey{}).(string); ok && uid != "" {
+				pr.Out.Header.Set("X-Verified-User-ID", uid)
+			}
 		},
 	}
 }
