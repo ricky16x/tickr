@@ -3,15 +3,11 @@ managed:
   enabled: true
   override:
     - file_option: go_package_prefix
-      value: github.com/tickr/tickr/shared/gen/go
+      value: tickr/shared/gen/go
 plugins:
-  - remote: buf.build/protocolbuffers/go
+  - local: protoc-gen-go
     out: ../gen/go
     opt: paths=source_relative
-  - remote: buf.build/grpc/go
+  - local: protoc-gen-go-grpc
     out: ../gen/go
     opt: paths=source_relative
-  - remote: buf.build/protocolbuffers/cpp
-    out: ../gen/cpp
-  - remote: buf.build/grpc/cpp
-    out: ../gen/cpp

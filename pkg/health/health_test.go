@@ -3,9 +3,14 @@ package health
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"tickr/pkg/logger"
+	"google.golang.org/grpc"
 )
 
 func TestProbeEndpoints(t *testing.T) {
@@ -39,5 +44,32 @@ func TestProbeEndpoints(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 on failing check, got %d", rec.Code)
+	}
+}
+
+func TestServeHTTPAndGRPCGracefulShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	probe := NewProbe("test-svc")
+	log := logger.New("test-svc", "info", io.Discard)
+	grpcSrv := grpc.NewServer()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ServeHTTPAndGRPC(ctx, "127.0.0.1:0", probe.Handler(), "127.0.0.1:0", grpcSrv, probe, 2*time.Second, log)
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("expected clean shutdown, got error: %v", err)
+		}
+		if probe.IsReady() {
+			t.Fatal("expected probe to be marked not ready after shutdown")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for graceful shutdown")
 	}
 }

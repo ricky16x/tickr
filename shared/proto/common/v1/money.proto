@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package tickr.common.v1;
 
-option go_package = "github.com/tickr/tickr/shared/gen/go/common/v1;commonv1";
+option go_package = "tickr/shared/gen/go/common/v1;commonv1";
 
 // Money represents a monetary amount in integer minor units (e.g. paise for INR, cents for USD).
 // Authoritative financial calculations must never use floating-point types.

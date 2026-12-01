@@ -6,9 +6,11 @@ TICKR enforces strict ownership separation across three database engines:
 
 PostgreSQL is the sole authoritative database for all ACID-critical state. Three logical databases isolate domain ownership inside the local PostgreSQL instance:
 
-- `tickr_market_sim`: Markets, instruments, sessions, simulation configs, historical candles/events.
-- `tickr_trading`: Users, accounts, orders, order events, trades, positions, watchlists, idempotency keys, outbox events.
-- `tickr_ledger`: Ledger accounts, ledger transactions, immutable double-entry ledger entries, fund reservations, settlements, audit & reconciliation records.
+- `tickr_market_sim`: Market simulation schema ([000002_market_simulation_schema.up.sql](../../infrastructure/postgres/migrations/market_simulation/000002_market_simulation_schema.up.sql)), seed data ([000003_seed_markets_instruments.up.sql](../../infrastructure/postgres/migrations/market_simulation/000003_seed_markets_instruments.up.sql)), and `30m` candle support ([000004_candles_30m_interval.up.sql](../../infrastructure/postgres/migrations/market_simulation/000004_candles_30m_interval.up.sql)):
+  - `markets`, `instruments`, `market_sessions` (owned by `instrument-service`)
+  - `simulation_configs`, `simulation_scenarios`, `price_ticks` (range-partitioned by `logical_time`), `candles`, `market_events` (owned by `market-engine` and queried by `market-data-api` / audited by `market-admin-service`)
+- `tickr_trading`: User & trading schema ([000002_user_schema.up.sql](../../infrastructure/postgres/migrations/trading/000002_user_schema.up.sql) owned by `user-service` for `roles`, `users`, `user_roles`, `refresh_tokens`, `user_preferences`, `trading_accounts`; orders, trades, positions, and outbox follow in Phases 5–6).
+- `tickr_ledger`: Double-entry ledger schema ([000002_ledger_schema.up.sql](../../infrastructure/postgres/migrations/ledger/000002_ledger_schema.up.sql) owned by `ledger-service`): `ledger_accounts` (seeded with `SYSTEM_CAPITAL` & `SYSTEM_SETTLEMENT` for `INR`/`USD`), `ledger_transactions`, immutable `ledger_entries` (PostgreSQL `UPDATE`/`DELETE` rejection trigger), `fund_reservations`, `settlement_records`, `ledger_audit`, and `reconciliation_runs`.
 
 Migrations live under `infrastructure/postgres/migrations/<domain>/`.
 
@@ -26,4 +28,4 @@ MongoDB must never own authoritative financial balances, orders, trades, or port
 
 ## 3. Redis (Cache & Coordination)
 
-Configured via [redis.conf](../../infrastructure/redis/redis.conf) for latest quotes, order-book snapshots, rate limiting, WebSocket fan-out, and ephemeral session state. Redis is never authoritative.
+Configured via [redis.conf](../../infrastructure/redis/redis.conf) for latest quotes (`tickr:market:quote:{exchange}:{symbol}`), cached order-book snapshots (`tickr:market:orderbook:{exchange}:{symbol}`), rate limiting, WebSocket fan-out, and ephemeral session state. All cached keys require explicit positive TTLs. Redis is never authoritative.

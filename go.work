@@ -1,4 +1,4 @@
-go 1.24
+go 1.26.0
 
 use (
 	./apps/market-simulation/instrument-service
@@ -13,4 +13,5 @@ use (
 	./apps/trading-platform/portfolio-service
 	./apps/trading-platform/user-service
 	./pkg
+	./shared/gen/go
 )

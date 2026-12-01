@@ -5,7 +5,7 @@ package tickr.order.v1;
 import "common/v1/money.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/tickr/tickr/shared/gen/go/order/v1;orderv1";
+option go_package = "tickr/shared/gen/go/order/v1;orderv1";
 
 // OrderService manages order submission, cancellation, and lifecycle queries.
 service OrderService {

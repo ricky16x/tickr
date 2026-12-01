@@ -41,6 +41,40 @@ func TestMoneyArithmetic(t *testing.T) {
 	}
 }
 
+func TestMoneyDivAndDecimalParsing(t *testing.T) {
+	m, err := ParseDecimal("2945.5", INR)
+	if err != nil || m.MinorUnits != 294550 || m.DecimalString() != "2945.50" {
+		t.Fatalf("unexpected ParseDecimal result: %+v err=%v", m, err)
+	}
+
+	neg, err := ParseDecimal("-10.05", USD)
+	if err != nil || neg.MinorUnits != -1005 || neg.DecimalString() != "-10.05" {
+		t.Fatalf("unexpected negative ParseDecimal: %+v err=%v", neg, err)
+	}
+
+	if _, err := ParseDecimal("10.123", USD); !errors.Is(err, ErrInvalidDecimal) {
+		t.Fatalf("expected ErrInvalidDecimal for 3 decimals, got %v", err)
+	}
+
+	five, _ := New(5, USD)
+	dEven, err := five.Div(2, RoundHalfEven)
+	if err != nil || dEven.MinorUnits != 2 {
+		t.Fatalf("expected RoundHalfEven 5/2=2, got %d err=%v", dEven.MinorUnits, err)
+	}
+	seven, _ := New(7, USD)
+	dEvenUp, _ := seven.Div(2, RoundHalfEven)
+	if dEvenUp.MinorUnits != 4 {
+		t.Fatalf("expected RoundHalfEven 7/2=4, got %d", dEvenUp.MinorUnits)
+	}
+	dHalfUp, _ := five.Div(2, RoundHalfUp)
+	if dHalfUp.MinorUnits != 3 {
+		t.Fatalf("expected RoundHalfUp 5/2=3, got %d", dHalfUp.MinorUnits)
+	}
+	if _, err := five.Div(0, RoundDown); !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected ErrDivisionByZero, got %v", err)
+	}
+}
+
 func TestMoneySafetyGuards(t *testing.T) {
 	inr, _ := New(100, INR)
 	usd, _ := New(100, USD)

@@ -5,7 +5,7 @@ package tickr.analytics.v1;
 import "common/v1/money.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/tickr/tickr/shared/gen/go/analytics/v1;analyticsv1";
+option go_package = "tickr/shared/gen/go/analytics/v1;analyticsv1";
 
 // AnalyticsService provides computational indicators, risk metrics, and historical backtesting.
 service AnalyticsService {

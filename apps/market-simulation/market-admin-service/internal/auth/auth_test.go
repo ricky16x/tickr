@@ -1,0 +1,77 @@
+package auth
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func TestAdminAuthMiddleware(t *testing.T) {
+	secret := "test-admin-jwt-secret"
+	apiKey := "test-admin-api-key"
+
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Actor", ActorFromContext(r.Context()))
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Fail closed when unconfigured
+	unconfigured := Middleware(Config{})(okHandler)
+	rec := httptest.NewRecorder()
+	unconfigured.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when auth unconfigured, got %d", rec.Code)
+	}
+
+	protected := Middleware(Config{JWTSecret: secret, APIKey: apiKey})(okHandler)
+
+	// Missing credentials -> 401
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when unauthenticated, got %d", rec.Code)
+	}
+
+	// Non-admin role -> 403
+	traderToken, err := SignHS256JWT(Claims{Sub: "user-1", Role: "trader", Exp: time.Now().Add(time.Hour).Unix()}, secret)
+	if err != nil {
+		t.Fatalf("sign trader jwt: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+traderToken)
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for trader role, got %d", rec.Code)
+	}
+
+	// Expired admin token -> 401
+	expiredToken, _ := SignHS256JWT(Claims{Sub: "admin-1", Role: "admin", Exp: time.Now().Add(-time.Minute).Unix()}, secret)
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+expiredToken)
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for expired token, got %d", rec.Code)
+	}
+
+	// Valid admin JWT -> 200
+	adminToken, _ := SignHS256JWT(Claims{Sub: "admin-1", Role: "admin", Exp: time.Now().Add(time.Hour).Unix()}, secret)
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Actor") != "admin-1" {
+		t.Fatalf("expected 200 with actor admin-1, got %d actor=%q", rec.Code, rec.Header().Get("X-Actor"))
+	}
+
+	// Valid API key -> 200
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Admin-API-Key", apiKey)
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid api key, got %d", rec.Code)
+	}
+}

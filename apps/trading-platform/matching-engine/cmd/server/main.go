@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/tickr/tickr/pkg/health"
+	"tickr/pkg/health"
 )
 
 func main() {

@@ -8,17 +8,25 @@ TICKR is a local-first distributed market simulation and paper trading platform 
 
 ## Repository Layout
 
-- `apps/market-simulation/`: Market Engine, Instrument Service, Market Data API, Market Admin Service (Go)
-- `apps/trading-platform/`: API Gateway, User, Order, Matching Engine, Portfolio, Ledger, Notification Services (Go)
+- `apps/market-simulation/`: Market Simulation Platform (Go — Phase 2 implemented):
+  - `instrument-service` (HTTP `:8081`, gRPC `:9081`): Exchange & instrument metadata and timezone-aware sessions (`NSE-SIM` / `US-SIM`)
+  - `market-engine` (HTTP `:8082`, gRPC `:9082`): Deterministic GBM price engine, scenarios, shocks, synthetic market maker, Kafka & Redis publisher
+  - `market-data-api` (HTTP `:8083`, gRPC `:9083`): Kafka `market.*` consumer, quote/candle/order-book aggregators, Redis cache, `/api/v1/market/*` REST & `MarketDataService` gRPC endpoints (including `GetHistoricalData` and `StreamQuotes`)
+  - `market-admin-service` (HTTP `:8084`): Protected `/api/v1/admin/simulation/*` control endpoints
+- `apps/trading-platform/`: Paper Trading Platform workspaces (Go):
+  - `api-gateway` (HTTP `:8080`, implemented Phases 3–4): Edge HTTP proxies, `/ws/v1/market` WebSocket gateway, JWT verification, `/api/v1/users/me`, `/api/v1/account/balance`
+  - `user-service` (HTTP `:8085`, gRPC `:9085`, implemented Phase 4): Argon2id auth, HS256 JWTs, refresh rotation, RBAC (`USER`/`ADMIN`), simulated trading account provisioning
+  - `ledger-service` (HTTP `:8086`, gRPC `:9086`, implemented Phase 4): ACID double-entry ledger, fund reservations, settlements, reversals, reconciliation
+  - `order-service`, `matching-engine`, `portfolio-service`, `notification-service` (Phase 1A/1B scaffolds for Phases 5–7)
 - `apps/analytics-service/`: Computational analytics & backtesting engine (C++20 / CMake / GoogleTest)
 - `frontend/trading-dashboard/`: Web terminal & dashboard (Next.js / React / JavaScript / Tailwind CSS)
-- `pkg/`: Shared Go libraries (`config`, `logger`, `money`, `health`, and Phase 1B scaffolds)
-- `shared/`: Shared Protocol Buffer contracts (`proto/`), event envelope schemas (`events/`), and schemas (`schemas/`)
+- `pkg/`: Shared Go infrastructure packages (`config`, `logger`, `errors`, `events`, `money`, `database`, `redis`, `kafka`, `rabbitmq`, `tracing`, `metrics`, `health`, `testutil`)
+- `shared/`: Shared Protocol Buffer contracts (`proto/`), generated Go/gRPC bindings (`gen/go/`), event envelope schemas (`events/`), and schemas (`schemas/`)
 - `infrastructure/`: Database init scripts, SQL migrations, and broker configurations
 - `scripts/`: Development and verification scripts
 - `docs/`: Architecture, API, database, events, runbooks, and ADRs (`docs/adr/`)
 
-## Quick Start (Phase 1A Infrastructure)
+## Quick Start
 
 1. Configure environment variables:
 
@@ -32,14 +40,15 @@ cp .env.example .env
 make dev
 ```
 
-3. Verify all containers, databases, topics, and queues:
+3. Verify infrastructure, run PostgreSQL migrations (schema + seed data), and generate Protobufs if needed:
 
 ```bash
 make verify-infra
 make migrate
+make proto
 ```
 
-4. Build and test workspaces:
+4. Build, test, and lint all workspaces:
 
 ```bash
 make web-install
@@ -48,7 +57,15 @@ make test
 make lint
 ```
 
-5. Stop infrastructure containers (preserving persistent volumes):
+5. Run live integration tests and the 4-service Market Simulation E2E check:
+
+```bash
+make go-test-integration
+./scripts/verify-market-sim.sh
+./scripts/verify-phase3-phase4.sh
+```
+
+6. Stop infrastructure containers (preserving persistent volumes):
 
 ```bash
 make down

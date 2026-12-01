@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS reconciliation_runs;
+DROP TABLE IF EXISTS ledger_audit;
+DROP TABLE IF EXISTS settlement_records;
+DROP TABLE IF EXISTS fund_reservations;
+DROP TRIGGER IF EXISTS trg_immutable_ledger_transactions ON ledger_transactions;
+DROP TRIGGER IF EXISTS trg_immutable_ledger_entries ON ledger_entries;
+DROP FUNCTION IF EXISTS prevent_posted_ledger_mutation();
+DROP TABLE IF EXISTS ledger_entries;
+DROP TABLE IF EXISTS ledger_transactions;
+DROP TABLE IF EXISTS ledger_accounts;

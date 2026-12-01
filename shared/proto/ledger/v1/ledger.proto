@@ -5,60 +5,138 @@ package tickr.ledger.v1;
 import "common/v1/money.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/tickr/tickr/shared/gen/go/ledger/v1;ledgerv1";
+option go_package = "tickr/shared/gen/go/ledger/v1;ledgerv1";
 
 // LedgerService owns authoritative virtual accounts, fund reservations, and double-entry settlement.
 service LedgerService {
+  rpc CreateAccount(CreateAccountRequest) returns (CreateAccountResponse);
   rpc ReserveFunds(ReserveFundsRequest) returns (ReserveFundsResponse);
   rpc ReleaseFunds(ReleaseFundsRequest) returns (ReleaseFundsResponse);
+  rpc ExpireReservation(ExpireReservationRequest) returns (ExpireReservationResponse);
+  rpc GetReservation(GetReservationRequest) returns (GetReservationResponse);
   rpc SettleTrade(SettleTradeRequest) returns (SettleTradeResponse);
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+  rpc ListUserBalances(ListUserBalancesRequest) returns (ListUserBalancesResponse);
+  rpc Reconcile(ReconcileRequest) returns (ReconcileResponse);
+}
+
+message CreateAccountRequest {
+  string idempotency_key = 1;
+  string user_id = 2;
+  string trading_account_id = 3;
+  string currency = 4;
+  tickr.common.v1.Money initial_funding = 5;
+  string correlation_id = 6;
+}
+
+message CreateAccountResponse {
+  string trading_account_id = 1;
+  string currency = 2;
+  tickr.common.v1.Money available = 3;
+  tickr.common.v1.Money reserved = 4;
+  string status = 5;
 }
 
 message ReserveFundsRequest {
   string idempotency_key = 1;
   string account_id = 2;
-  string order_id = 3;
-  tickr.common.v1.Money amount = 4;
+  string owner_user_id = 3;
+  string reference_id = 4;
+  tickr.common.v1.Money amount = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  string correlation_id = 7;
 }
 
 message ReserveFundsResponse {
   string reservation_id = 1;
   string status = 2;
   google.protobuf.Timestamp reserved_at = 3;
+  tickr.common.v1.Money remaining_amount = 4;
 }
 
 message ReleaseFundsRequest {
   string idempotency_key = 1;
   string reservation_id = 2;
   tickr.common.v1.Money amount = 3;
+  string correlation_id = 4;
 }
 
 message ReleaseFundsResponse {
   string reservation_id = 1;
   string status = 2;
+  tickr.common.v1.Money remaining_amount = 3;
+}
+
+message ExpireReservationRequest {
+  string idempotency_key = 1;
+  string reservation_id = 2;
+  string correlation_id = 3;
+}
+
+message ExpireReservationResponse {
+  string reservation_id = 1;
+  string status = 2;
+}
+
+message GetReservationRequest {
+  string reservation_id = 1;
+}
+
+message GetReservationResponse {
+  string reservation_id = 1;
+  string account_id = 2;
+  string owner_user_id = 3;
+  string reference_id = 4;
+  string status = 5;
+  tickr.common.v1.Money original_amount = 6;
+  tickr.common.v1.Money remaining_amount = 7;
+  tickr.common.v1.Money settled_amount = 8;
 }
 
 message SettleTradeRequest {
   string idempotency_key = 1;
-  string trade_id = 2;
+  string reference_id = 2;
   string reservation_id = 3;
   tickr.common.v1.Money settlement_amount = 4;
+  string correlation_id = 5;
 }
 
 message SettleTradeResponse {
   string settlement_id = 1;
   string ledger_transaction_id = 2;
   google.protobuf.Timestamp settled_at = 3;
+  tickr.common.v1.Money remaining_reserved = 4;
 }
 
 message GetBalanceRequest {
   string account_id = 1;
-  string currency = 2;
+  string owner_user_id = 2;
+  string currency = 3;
 }
 
 message GetBalanceResponse {
   string account_id = 1;
-  tickr.common.v1.Money available = 2;
-  tickr.common.v1.Money reserved = 3;
+  string currency = 2;
+  tickr.common.v1.Money available = 3;
+  tickr.common.v1.Money reserved = 4;
+  tickr.common.v1.Money total = 5;
+  string status = 6;
+}
+
+message ListUserBalancesRequest {
+  string owner_user_id = 1;
+}
+
+message ListUserBalancesResponse {
+  repeated GetBalanceResponse accounts = 1;
+}
+
+message ReconcileRequest {}
+
+message ReconcileResponse {
+  string run_id = 1;
+  string status = 2;
+  int64 checked_transactions = 3;
+  int64 checked_accounts = 4;
+  int64 discrepancy_count = 5;
 }

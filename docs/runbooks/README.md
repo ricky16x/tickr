@@ -12,6 +12,7 @@ make dev               # starts PostgreSQL, MongoDB, Redis, Kafka, RabbitMQ + in
 ```bash
 make verify-infra
 make migrate
+./scripts/verify-phase3-phase4.sh
 ```
 
 ## Stop Infrastructure

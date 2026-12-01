@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package tickr.market.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "tickr/shared/gen/go/market/v1;marketv1";
+
+// MarketControlService exposes administrative simulation lifecycle controls on market-engine.
+service MarketControlService {
+  rpc GetSimulationStatus(GetSimulationStatusRequest) returns (SimulationStatusResponse);
+  rpc StartSimulation(StartSimulationRequest) returns (SimulationStatusResponse);
+  rpc StopSimulation(StopSimulationRequest) returns (SimulationStatusResponse);
+  rpc PauseSimulation(PauseSimulationRequest) returns (SimulationStatusResponse);
+  rpc ResumeSimulation(ResumeSimulationRequest) returns (SimulationStatusResponse);
+  rpc SetSimulationSpeed(SetSimulationSpeedRequest) returns (SimulationStatusResponse);
+  rpc SetMarketScenario(SetMarketScenarioRequest) returns (SimulationStatusResponse);
+  rpc ApplyPriceShock(ApplyPriceShockRequest) returns (ApplyPriceShockResponse);
+  rpc ResetSimulation(ResetSimulationRequest) returns (SimulationStatusResponse);
+}
+
+message GetSimulationStatusRequest {}
+message StartSimulationRequest {}
+message StopSimulationRequest {}
+message PauseSimulationRequest {}
+message ResumeSimulationRequest {}
+
+message SetSimulationSpeedRequest {
+  double speed_multiplier = 1;
+}
+
+message SetMarketScenarioRequest {
+  string scenario = 1; // NORMAL, BULL_MARKET, BEAR_MARKET, HIGH_VOLATILITY, MARKET_CRASH, RECOVERY_RALLY
+}
+
+message ApplyPriceShockRequest {
+  string exchange_id = 1;
+  string symbol = 2; // optional: empty applies shock across exchange
+  int32 shock_bps = 3; // signed basis points, e.g. -500 for -5.00%
+  string reason = 4;
+}
+
+message ApplyPriceShockResponse {
+  int32 affected_instruments = 1;
+  google.protobuf.Timestamp logical_time = 2;
+}
+
+message ResetSimulationRequest {
+  int64 prng_seed = 1; // 0 retains configured seed
+}
+
+message SimulationStatusResponse {
+  string status = 1; // STOPPED, RUNNING, PAUSED
+  double speed_multiplier = 2;
+  int64 tick_interval_ms = 3;
+  string active_scenario = 4;
+  int64 prng_seed = 5;
+  int64 tick_sequence = 6;
+  google.protobuf.Timestamp logical_time = 7;
+  int32 active_instruments = 8;
+}

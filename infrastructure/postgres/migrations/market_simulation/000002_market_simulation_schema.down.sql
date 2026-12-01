@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS market_events;
+DROP TABLE IF EXISTS candles;
+DROP TABLE IF EXISTS price_ticks_default;
+DROP TABLE IF EXISTS price_ticks_2027;
+DROP TABLE IF EXISTS price_ticks_2026;
+DROP TABLE IF EXISTS price_ticks;
+DROP TABLE IF EXISTS simulation_configs;
+DROP TABLE IF EXISTS simulation_scenarios;
+DROP TABLE IF EXISTS market_sessions;
+DROP TABLE IF EXISTS instruments;
+DROP TABLE IF EXISTS markets;

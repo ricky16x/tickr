@@ -1,17 +1,27 @@
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
-GO_MODULES := \
-	github.com/tickr/tickr/pkg/... \
-	github.com/tickr/tickr/apps/market-simulation/... \
-	github.com/tickr/tickr/apps/trading-platform/...
+GO_MODULE_DIRS := \
+	pkg \
+	shared/gen/go \
+	apps/market-simulation/instrument-service \
+	apps/market-simulation/market-engine \
+	apps/market-simulation/market-data-api \
+	apps/market-simulation/market-admin-service \
+	apps/trading-platform/api-gateway \
+	apps/trading-platform/user-service \
+	apps/trading-platform/order-service \
+	apps/trading-platform/matching-engine \
+	apps/trading-platform/portfolio-service \
+	apps/trading-platform/ledger-service \
+	apps/trading-platform/notification-service
 
 CPP_DIR := apps/analytics-service
 CPP_BUILD_DIR := $(CPP_DIR)/build
 
 .PHONY: help dev infra-up infra-down down logs ps verify-infra \
-	build test lint migrate seed \
-	go-build go-test go-vet \
+	build test test-integration lint migrate seed proto \
+	go-build go-test go-test-integration go-vet \
 	cpp-configure cpp-build cpp-test cpp-lint \
 	web-install web-build web-lint
 
@@ -48,13 +58,19 @@ seed: ## Run development seed script
 	./scripts/seed.sh
 
 go-build: ## Build all Go workspace packages and services
-	go build $(GO_MODULES)
+	@set -e; for dir in $(GO_MODULE_DIRS); do echo "==> go build $$dir"; (cd "$$dir" && go build ./...); done
 
 go-test: ## Run Go tests with the race detector
-	go test -race $(GO_MODULES)
+	@set -e; for dir in $(GO_MODULE_DIRS); do echo "==> go test -race $$dir"; (cd "$$dir" && go test -race ./...); done
+
+go-test-integration: ## Run Go integration tests against live Docker infrastructure
+	@set -e; for dir in $(GO_MODULE_DIRS); do echo "==> go test integration $$dir"; (cd "$$dir" && TICKR_INTEGRATION_TESTS=1 go test -count=1 -v -race ./...); done
+
+proto: ## Lint and generate Go/gRPC code from shared Protocol Buffers
+	cd shared/proto && PATH="$(shell go env GOPATH)/bin:$(PATH)" buf lint && PATH="$(shell go env GOPATH)/bin:$(PATH)" buf generate
 
 go-vet: ## Run go vet across all Go modules
-	go vet $(GO_MODULES)
+	@set -e; for dir in $(GO_MODULE_DIRS); do echo "==> go vet $$dir"; (cd "$$dir" && go vet ./...); done
 
 cpp-configure: ## Configure C++20 analytics service with sanitizers enabled
 	cmake -S $(CPP_DIR) -B $(CPP_BUILD_DIR) -DENABLE_SANITIZERS=ON

@@ -4,7 +4,7 @@
 
 Topics pre-created by [init-kafka-topics.sh](../../scripts/init-kafka-topics.sh):
 
-- **Market**: `market.price.ticks`, `market.quotes.updated`, `market.orderbook.updated`, `market.candles.generated`, `market.scenario.changed`, `market.session.changed`
+- **Market**: `market.price.ticks`, `market.quotes.updated`, `market.orderbook.updated`, `market.candles.generated`, `market.scenario.changed`, `market.session.changed` (produced by `market-engine`, consumed by `market-data-api` with manual offset commits and dead-letter routing to `system.deadletter.events`)
 - **Trading**: `trading.orders.accepted`, `trading.orders.updated`, `trading.orders.cancelled`, `trading.trades.executed`, `trading.positions.updated`, `trading.risk.alerts`, `trading.account.updated`
 - **Infrastructure**: `system.audit.events`, `system.deadletter.events`
 

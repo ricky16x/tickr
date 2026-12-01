@@ -4,7 +4,7 @@ package tickr.common.v1;
 
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/tickr/tickr/shared/gen/go/common/v1;commonv1";
+option go_package = "tickr/shared/gen/go/common/v1;commonv1";
 
 // EventEnvelope defines the mandatory metadata carried by every asynchronous TICKR event.
 message EventEnvelope {

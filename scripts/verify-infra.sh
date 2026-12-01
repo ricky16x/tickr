@@ -14,6 +14,9 @@ MONGO_USER="${MONGO_INITDB_ROOT_USERNAME:-tickr}"
 MONGO_PASS="${MONGO_INITDB_ROOT_PASSWORD:-tickr_dev_password}"
 MONGO_DB="${MONGO_DATABASE:-tickr_analytics}"
 
+echo "==> Checking Docker daemon connectivity..."
+docker info >/dev/null
+
 echo "==> Waiting for one-shot init containers (kafka-init, rabbitmq-init)..."
 for svc in tickr-kafka-init tickr-rabbitmq-init; do
   for _ in $(seq 1 30); do

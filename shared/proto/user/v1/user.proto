@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package tickr.user.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "tickr/shared/gen/go/user/v1;userv1";
+
+// UserService exposes user identity, authentication verification, and simulated trading account metadata.
+service UserService {
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  rpc VerifyAccessToken(VerifyAccessTokenRequest) returns (VerifyAccessTokenResponse);
+}
+
+message GetProfileRequest {
+  string user_id = 1;
+}
+
+message UserProfile {
+  string user_id = 1;
+  string email = 2;
+  string display_name = 3;
+  string status = 4;
+  repeated string roles = 5;
+  google.protobuf.Timestamp created_at = 6;
+}
+
+message GetProfileResponse {
+  UserProfile profile = 1;
+}
+
+message VerifyAccessTokenRequest {
+  string access_token = 1;
+}
+
+message VerifyAccessTokenResponse {
+  bool valid = 1;
+  string user_id = 2;
+  string email = 3;
+  repeated string roles = 4;
+}

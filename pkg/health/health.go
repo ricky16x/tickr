@@ -1,21 +1,25 @@
 // Package health provides standard liveness (/healthz), readiness (/readyz),
-// and graceful HTTP server lifecycle management for TICKR Go services.
+// and graceful HTTP + gRPC server lifecycle management for TICKR Go services.
 package health
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/tickr/tickr/pkg/config"
-	"github.com/tickr/tickr/pkg/logger"
+	"tickr/pkg/config"
+	"tickr/pkg/logger"
+	"google.golang.org/grpc"
 )
 
 // Checker validates whether a service dependency is ready.
@@ -25,6 +29,7 @@ type Checker func(ctx context.Context) error
 type Probe struct {
 	serviceName string
 	ready       atomic.Bool
+	mu          sync.RWMutex
 	checks      map[string]Checker
 }
 
@@ -43,11 +48,19 @@ func (p *Probe) SetReady(ready bool) {
 	p.ready.Store(ready)
 }
 
+// IsReady reports whether the probe is currently marked ready.
+func (p *Probe) IsReady() bool {
+	return p.ready.Load()
+}
+
 // RegisterCheck registers a named dependency readiness check.
 func (p *Probe) RegisterCheck(name string, fn Checker) {
-	if fn != nil {
-		p.checks[name] = fn
+	if fn == nil {
+		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.checks[name] = fn
 }
 
 // Handler returns an http.ServeMux with /healthz and /readyz routes.
@@ -74,8 +87,15 @@ func (p *Probe) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	details := make(map[string]string, len(p.checks))
-	for name, fn := range p.checks {
+	p.mu.RLock()
+	snapshot := make(map[string]Checker, len(p.checks))
+	for k, v := range p.checks {
+		snapshot[k] = v
+	}
+	p.mu.RUnlock()
+
+	details := make(map[string]string, len(snapshot))
+	for name, fn := range snapshot {
 		if err := fn(r.Context()); err != nil {
 			details[name] = err.Error()
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -111,39 +131,108 @@ func ServeWithGracefulShutdown(
 	shutdownTimeout time.Duration,
 	log *slog.Logger,
 ) error {
+	return ServeHTTPAndGRPC(ctx, addr, handler, "", nil, probe, shutdownTimeout, log)
+}
+
+// ServeHTTPAndGRPC runs an HTTP server and an optional gRPC server concurrently,
+// coordinating graceful shutdown on SIGINT, SIGTERM, or ctx cancellation.
+func ServeHTTPAndGRPC(
+	ctx context.Context,
+	httpAddr string,
+	httpHandler http.Handler,
+	grpcAddr string,
+	grpcServer *grpc.Server,
+	probe *Probe,
+	shutdownTimeout time.Duration,
+	log *slog.Logger,
+) error {
+	if log == nil {
+		log = slog.Default()
+	}
 	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
+		Addr:              httpAddr,
+		Handler:           httpHandler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	activeServers := 1
+
 	go func() {
-		log.Info("http server listening", "addr", addr)
+		log.Info("http server listening", "addr", httpAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+			errCh <- fmt.Errorf("http server: %w", err)
 			return
 		}
 		errCh <- nil
 	}()
 
+	if grpcServer != nil && grpcAddr != "" {
+		lis, err := net.Listen("tcp", grpcAddr)
+		if err != nil {
+			_ = srv.Close()
+			return fmt.Errorf("listen grpc %s: %w", grpcAddr, err)
+		}
+		activeServers++
+		go func() {
+			log.Info("grpc server listening", "addr", grpcAddr)
+			if err := grpcServer.Serve(lis); err != nil {
+				errCh <- fmt.Errorf("grpc server: %w", err)
+				return
+			}
+			errCh <- nil
+		}()
+	}
+
 	select {
 	case err := <-errCh:
-		return err
+		if err != nil {
+			if probe != nil {
+				probe.SetReady(false)
+			}
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer cancel()
+			_ = srv.Shutdown(shutdownCtx)
+			if grpcServer != nil {
+				grpcServer.Stop()
+			}
+			return err
+		}
+		return nil
 	case <-sigCtx.Done():
 		if probe != nil {
 			probe.SetReady(false)
 		}
-		log.Info("shutting down http server")
+		log.Info("graceful shutdown started")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
+
+		var firstErr error
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return err
+			firstErr = err
 		}
-		return <-errCh
+		if grpcServer != nil {
+			done := make(chan struct{})
+			go func() {
+				grpcServer.GracefulStop()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-shutdownCtx.Done():
+				grpcServer.Stop()
+			}
+		}
+
+		for i := 0; i < activeServers; i++ {
+			if err := <-errCh; err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
 	}
 }
 

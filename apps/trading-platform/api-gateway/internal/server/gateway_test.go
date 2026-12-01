@@ -1,0 +1,175 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"tickr/apps/trading-platform/api-gateway/internal/server"
+	"tickr/apps/trading-platform/api-gateway/internal/ws"
+	pkgauth "tickr/pkg/auth"
+	"tickr/pkg/logger"
+	commonv1 "tickr/shared/gen/go/common/v1"
+	ledgerv1 "tickr/shared/gen/go/ledger/v1"
+	"google.golang.org/grpc"
+)
+
+type fakeLedgerClient struct {
+	ledgerv1.LedgerServiceClient
+	lastOwnerRequested string
+}
+
+func (f *fakeLedgerClient) ListUserBalances(_ context.Context, req *ledgerv1.ListUserBalancesRequest, _ ...grpc.CallOption) (*ledgerv1.ListUserBalancesResponse, error) {
+	f.lastOwnerRequested = req.GetOwnerUserId()
+	return &ledgerv1.ListUserBalancesResponse{
+		Accounts: []*ledgerv1.GetBalanceResponse{
+			{
+				AccountId: "acct-inr-1",
+				Currency:  "INR",
+				Available: &commonv1.Money{Currency: "INR", MinorUnits: 9500025, Scale: 2},
+				Reserved:  &commonv1.Money{Currency: "INR", MinorUnits: 500000, Scale: 2},
+				Total:     &commonv1.Money{Currency: "INR", MinorUnits: 10000025, Scale: 2},
+				Status:    "ACTIVE",
+			},
+			{
+				AccountId: "acct-usd-1",
+				Currency:  "USD",
+				Available: &commonv1.Money{Currency: "USD", MinorUnits: 1000000, Scale: 2},
+				Reserved:  &commonv1.Money{Currency: "USD", MinorUnits: 0, Scale: 2},
+				Total:     &commonv1.Money{Currency: "USD", MinorUnits: 1000000, Scale: 2},
+				Status:    "ACTIVE",
+			},
+		},
+	}, nil
+}
+
+func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
+	tm, _ := pkgauth.NewTokenManager("tickr-gateway-test-secret-minimum-32ch", 10*time.Minute)
+	log := logger.New("api-gateway-test", "error", nil)
+	hub := ws.NewHub(ws.HubConfig{}, log)
+	defer hub.CloseAll()
+
+	marketUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"exchange":"NSE-SIM"}`))
+	}))
+	defer marketUpstream.Close()
+
+	userUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-User-ID") != "" {
+			t.Fatalf("spoofed X-User-ID header was forwarded")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer userUpstream.Close()
+
+	ledgerFake := &fakeLedgerClient{}
+	h := server.NewGatewayHandler(server.GatewayConfig{
+		MarketDataHTTPURL:  marketUpstream.URL,
+		UserServiceHTTPURL: userUpstream.URL,
+		LedgerClient:       ledgerFake,
+		Tokens:             tm,
+		Hub:                hub,
+	})
+
+	// 1. Public market endpoint accessible anonymously
+	mktRec := httptest.NewRecorder()
+	h.ServeHTTP(mktRec, httptest.NewRequest(http.MethodGet, "/api/v1/market/exchanges", nil))
+	if mktRec.Code != http.StatusOK {
+		t.Fatalf("expected public market 200, got %d", mktRec.Code)
+	}
+
+	// 2. Unauthenticated balance & profile requests fail with 401
+	unauthBal := httptest.NewRecorder()
+	h.ServeHTTP(unauthBal, httptest.NewRequest(http.MethodGet, "/api/v1/account/balance", nil))
+	if unauthBal.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated balance, got %d", unauthBal.Code)
+	}
+	unauthMe := httptest.NewRecorder()
+	h.ServeHTTP(unauthMe, httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil))
+	if unauthMe.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /users/me, got %d", unauthMe.Code)
+	}
+
+	// 3. Authenticated balance enforces JWT subject even if client passes ?user_id=attacker
+	tok, _, err := tm.IssueAccessToken("user-real-42", "asha@tickr.dev", []string{"USER"})
+	if err != nil {
+		t.Fatalf("IssueAccessToken: %v", err)
+	}
+	balReq := httptest.NewRequest(http.MethodGet, "/api/v1/account/balance?user_id=user-victim-99", nil)
+	balReq.Header.Set("Authorization", "Bearer "+tok)
+	balRec := httptest.NewRecorder()
+	h.ServeHTTP(balRec, balReq)
+	if balRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 balance, got %d body=%s", balRec.Code, balRec.Body.String())
+	}
+	if ledgerFake.lastOwnerRequested != "user-real-42" {
+		t.Fatalf("expected JWT user-real-42 to be enforced, got %q", ledgerFake.lastOwnerRequested)
+	}
+	var balPayload struct {
+		UserID   string `json:"user_id"`
+		Accounts []struct {
+			Currency  string `json:"currency"`
+			Available string `json:"available"`
+			Reserved  string `json:"reserved"`
+			Total     string `json:"total"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(balRec.Body.Bytes(), &balPayload); err != nil {
+		t.Fatalf("decode balance: %v", err)
+	}
+	if balPayload.UserID != "user-real-42" || len(balPayload.Accounts) != 2 ||
+		balPayload.Accounts[0].Available != "95000.25" || balPayload.Accounts[0].Total != "100000.25" {
+		t.Fatalf("unexpected decimal balance payload: %+v", balPayload)
+	}
+
+	// 4. Protected WS channel denied for unauthenticated client, allowed with valid JWT
+	gwSrv := httptest.NewServer(h)
+	defer gwSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/ws/v1/market"
+
+	// Invalid token rejected at HTTP upgrade
+	_, badHTTPResp, badErr := websocket.DefaultDialer.Dial(wsURL+"?token=invalid.jwt.token", nil)
+	if badErr == nil || badHTTPResp == nil || badHTTPResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on invalid WS JWT, got resp=%v err=%v", badHTTPResp, badErr)
+	}
+
+	// Unauthenticated WS connects to public market, but subscribing to "account" returns UNAUTHORIZED
+	anonConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("anon WS dial: %v", err)
+	}
+	defer anonConn.Close()
+	var ack ws.Event
+	if err := anonConn.ReadJSON(&ack); err != nil || ack.Type != "connection.ack" {
+		t.Fatalf("expected connection.ack, got %+v err=%v", ack, err)
+	}
+	if err := anonConn.WriteJSON(ws.ClientCommand{Action: "subscribe", Channels: []string{ws.ChannelAccount}}); err != nil {
+		t.Fatalf("write subscribe account: %v", err)
+	}
+	var errEv ws.Event
+	if err := anonConn.ReadJSON(&errEv); err != nil || errEv.Type != "error" {
+		t.Fatalf("expected error event on unauthenticated protected channel, got %+v err=%v", errEv, err)
+	}
+
+	// Authenticated WS can subscribe to "account"
+	authConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tok, nil)
+	if err != nil {
+		t.Fatalf("auth WS dial: %v", err)
+	}
+	defer authConn.Close()
+	_ = authConn.ReadJSON(&ack)
+	if err := authConn.WriteJSON(ws.ClientCommand{Action: "subscribe", Channels: []string{ws.ChannelAccount}}); err != nil {
+		t.Fatalf("auth write subscribe account: %v", err)
+	}
+	var subAck ws.Event
+	if err := authConn.ReadJSON(&subAck); err != nil || subAck.Type != "subscription.updated" {
+		t.Fatalf("expected subscription.updated for authenticated WS, got %+v err=%v", subAck, err)
+	}
+}

@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package tickr.market.v1;
+
+import "market/v1/market_data.proto";
+
+option go_package = "tickr/shared/gen/go/market/v1;marketv1";
+
+// InstrumentService manages exchanges, instrument configurations, and trading statuses.
+service InstrumentService {
+  rpc ListExchanges(ListExchangesRequest) returns (ListExchangesResponse);
+  rpc ListInstruments(ListInstrumentsRequest) returns (ListInstrumentsResponse);
+  rpc GetInstrument(GetInstrumentRequest) returns (GetInstrumentResponse);
+  rpc UpdateInstrumentConfig(UpdateInstrumentConfigRequest) returns (UpdateInstrumentConfigResponse);
+  rpc GetSessions(GetSessionsRequest) returns (GetSessionsResponse);
+}
+
+message UpdateInstrumentConfigRequest {
+  string instrument_id = 1;
+  string trading_status = 2;
+  int32 volatility_annual_bps = 3;
+  int32 drift_annual_bps = 4;
+  int64 tick_size_minor = 5;
+  int64 lot_size = 6;
+}
+
+message UpdateInstrumentConfigResponse {
+  Instrument instrument = 1;
+}

@@ -5,35 +5,132 @@ package tickr.market.v1;
 import "common/v1/money.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/tickr/tickr/shared/gen/go/market/v1;marketv1";
+option go_package = "tickr/shared/gen/go/market/v1;marketv1";
 
-// MarketDataService exposes simulated market quotes, candles, and order-book depth.
+// MarketDataService exposes simulated market quotes, candles, historical ticks, order-book depth, and quote streams.
 service MarketDataService {
+  rpc ListExchanges(ListExchangesRequest) returns (ListExchangesResponse);
+  rpc ListInstruments(ListInstrumentsRequest) returns (ListInstrumentsResponse);
+  rpc GetInstrument(GetInstrumentRequest) returns (GetInstrumentResponse);
   rpc GetQuote(GetQuoteRequest) returns (GetQuoteResponse);
+  rpc GetQuoteHistory(GetQuoteHistoryRequest) returns (GetQuoteHistoryResponse);
+  rpc GetHistoricalData(GetHistoricalDataRequest) returns (GetHistoricalDataResponse);
   rpc GetCandles(GetCandlesRequest) returns (GetCandlesResponse);
   rpc GetOrderBook(GetOrderBookRequest) returns (GetOrderBookResponse);
+  rpc GetSessions(GetSessionsRequest) returns (GetSessionsResponse);
+  rpc StreamQuotes(StreamQuotesRequest) returns (stream StreamQuotesResponse);
 }
 
-message GetQuoteRequest {
-  string exchange_id = 1; // e.g., "NSE-SIM", "US-SIM"
+message Exchange {
+  string exchange_id = 1;
+  string name = 2;
+  string currency = 3;
+  string timezone = 4;
+  string session_open = 5;
+  string session_close = 6;
+  string status = 7;
+}
+
+message Instrument {
+  string id = 1;
+  string exchange_id = 2;
+  string symbol = 3;
+  string name = 4;
+  string sector = 5;
+  string currency = 6;
+  int64 tick_size_minor = 7;
+  int64 lot_size = 8;
+  tickr.common.v1.Money base_price = 9;
+  int32 volatility_annual_bps = 10;
+  int32 drift_annual_bps = 11;
+  string trading_status = 12;
+}
+
+message ListExchangesRequest {}
+
+message ListExchangesResponse {
+  repeated Exchange exchanges = 1;
+}
+
+message ListInstrumentsRequest {
+  string exchange_id = 1;
+  string trading_status = 2;
+}
+
+message ListInstrumentsResponse {
+  repeated Instrument instruments = 1;
+}
+
+message GetInstrumentRequest {
+  string exchange_id = 1;
   string symbol = 2;
 }
 
-message GetQuoteResponse {
+message GetInstrumentResponse {
+  Instrument instrument = 1;
+}
+
+message GetQuoteRequest {
+  string exchange_id = 1;
+  string symbol = 2;
+}
+
+message Quote {
   string exchange_id = 1;
   string symbol = 2;
   tickr.common.v1.Money last_price = 3;
   tickr.common.v1.Money bid_price = 4;
   tickr.common.v1.Money ask_price = 5;
   int64 volume = 6;
-  google.protobuf.Timestamp simulation_time = 7;
+  int64 tick_sequence = 7;
+  string scenario = 8;
+  google.protobuf.Timestamp simulation_time = 9;
+  tickr.common.v1.Money price_change = 10;
+  string change_percent = 11;
+  bool is_stale = 12;
+}
+
+message GetQuoteResponse {
+  Quote quote = 1;
+}
+
+message GetQuoteHistoryRequest {
+  string exchange_id = 1;
+  string symbol = 2;
+  int32 limit = 3;
+  int32 offset = 4;
+  google.protobuf.Timestamp from_time = 5;
+  google.protobuf.Timestamp to_time = 6;
+}
+
+message GetQuoteHistoryResponse {
+  repeated Quote quotes = 1;
+  int32 total = 2;
+}
+
+message GetHistoricalDataRequest {
+  string exchange_id = 1;
+  string symbol = 2;
+  string interval = 3;
+  int32 limit = 4;
+  int32 offset = 5;
+  google.protobuf.Timestamp from_time = 6;
+  google.protobuf.Timestamp to_time = 7;
+}
+
+message GetHistoricalDataResponse {
+  repeated Quote quotes = 1;
+  repeated Candle candles = 2;
 }
 
 message GetCandlesRequest {
   string exchange_id = 1;
   string symbol = 2;
-  string interval = 3; // e.g., "1m", "5m", "1h", "1d"
+  string interval = 3;
   int32 limit = 4;
+  int32 offset = 5;
+  google.protobuf.Timestamp from_time = 6;
+  google.protobuf.Timestamp to_time = 7;
 }
 
 message Candle {
@@ -43,6 +140,8 @@ message Candle {
   tickr.common.v1.Money low = 4;
   tickr.common.v1.Money close = 5;
   int64 volume = 6;
+  int32 tick_count = 7;
+  google.protobuf.Timestamp end_time = 8;
 }
 
 message GetCandlesResponse {
@@ -67,4 +166,38 @@ message GetOrderBookResponse {
   repeated OrderBookLevel bids = 3;
   repeated OrderBookLevel asks = 4;
   google.protobuf.Timestamp simulation_time = 5;
+  int64 sequence = 6;
+}
+
+message MarketSession {
+  string exchange_id = 1;
+  string timezone = 2;
+  string session_open = 3;
+  string session_close = 4;
+  string state = 5;
+  google.protobuf.Timestamp logical_time = 6;
+}
+
+message GetSessionsRequest {
+  string exchange_id = 1;
+}
+
+message GetSessionsResponse {
+  repeated MarketSession sessions = 1;
+}
+
+message StreamQuotesRequest {
+  repeated string instrument_ids = 1; // e.g., "NSE-SIM:RELIANCE" or symbol; empty subscribes to all
+}
+
+message StreamQuotesResponse {
+  string event_type = 1;
+  string event_id = 2;
+  string instrument_id = 3;
+  int64 sequence = 4;
+  google.protobuf.Timestamp timestamp = 5;
+  Quote quote = 6;
+  GetOrderBookResponse orderbook = 7;
+  Candle candle = 8;
+  string interval = 9;
 }
