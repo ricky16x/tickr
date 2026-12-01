@@ -54,4 +54,4 @@ make lint
 make down
 ```
 
-See [docs/runbooks/README.md](file:///home/ricky16x/Desktop/tickr/docs/runbooks/README.md) for troubleshooting and volume reset commands.
+See [docs/runbooks/README.md](docs/runbooks/README.md) for troubleshooting and volume reset commands.

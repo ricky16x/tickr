@@ -14,7 +14,7 @@ Migrations live under `infrastructure/postgres/migrations/<domain>/`.
 
 ## 2. MongoDB (Flexible Document Store)
 
-Database: `tickr_analytics`. Schema-validated collections initialized by [01-init-collections.js](file:///home/ricky16x/Desktop/tickr/infrastructure/mongodb/init/01-init-collections.js):
+Database: `tickr_analytics`. Schema-validated collections initialized by [01-init-collections.js](../../infrastructure/mongodb/init/01-init-collections.js):
 
 - `backtest_runs`
 - `strategy_definitions`
@@ -26,4 +26,4 @@ MongoDB must never own authoritative financial balances, orders, trades, or port
 
 ## 3. Redis (Cache & Coordination)
 
-Configured via [redis.conf](file:///home/ricky16x/Desktop/tickr/infrastructure/redis/redis.conf) for latest quotes, order-book snapshots, rate limiting, WebSocket fan-out, and ephemeral session state. Redis is never authoritative.
+Configured via [redis.conf](../../infrastructure/redis/redis.conf) for latest quotes, order-book snapshots, rate limiting, WebSocket fan-out, and ephemeral session state. Redis is never authoritative.
