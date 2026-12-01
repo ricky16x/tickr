@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package tickr.market.v1;
+
+import "common/v1/money.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tickr/tickr/shared/gen/go/market/v1;marketv1";
+
+// MarketDataService exposes simulated market quotes, candles, and order-book depth.
+service MarketDataService {
+  rpc GetQuote(GetQuoteRequest) returns (GetQuoteResponse);
+  rpc GetCandles(GetCandlesRequest) returns (GetCandlesResponse);
+  rpc GetOrderBook(GetOrderBookRequest) returns (GetOrderBookResponse);
+}
+
+message GetQuoteRequest {
+  string exchange_id = 1; // e.g., "NSE-SIM", "US-SIM"
+  string symbol = 2;
+}
+
+message GetQuoteResponse {
+  string exchange_id = 1;
+  string symbol = 2;
+  tickr.common.v1.Money last_price = 3;
+  tickr.common.v1.Money bid_price = 4;
+  tickr.common.v1.Money ask_price = 5;
+  int64 volume = 6;
+  google.protobuf.Timestamp simulation_time = 7;
+}
+
+message GetCandlesRequest {
+  string exchange_id = 1;
+  string symbol = 2;
+  string interval = 3; // e.g., "1m", "5m", "1h", "1d"
+  int32 limit = 4;
+}
+
+message Candle {
+  google.protobuf.Timestamp open_time = 1;
+  tickr.common.v1.Money open = 2;
+  tickr.common.v1.Money high = 3;
+  tickr.common.v1.Money low = 4;
+  tickr.common.v1.Money close = 5;
+  int64 volume = 6;
+}
+
+message GetCandlesResponse {
+  repeated Candle candles = 1;
+}
+
+message OrderBookLevel {
+  tickr.common.v1.Money price = 1;
+  int64 quantity = 2;
+  bool is_synthetic = 3;
+}
+
+message GetOrderBookRequest {
+  string exchange_id = 1;
+  string symbol = 2;
+  int32 depth = 3;
+}
+
+message GetOrderBookResponse {
+  string exchange_id = 1;
+  string symbol = 2;
+  repeated OrderBookLevel bids = 3;
+  repeated OrderBookLevel asks = 4;
+  google.protobuf.Timestamp simulation_time = 5;
+}

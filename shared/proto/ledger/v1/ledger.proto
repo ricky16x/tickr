@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package tickr.ledger.v1;
+
+import "common/v1/money.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tickr/tickr/shared/gen/go/ledger/v1;ledgerv1";
+
+// LedgerService owns authoritative virtual accounts, fund reservations, and double-entry settlement.
+service LedgerService {
+  rpc ReserveFunds(ReserveFundsRequest) returns (ReserveFundsResponse);
+  rpc ReleaseFunds(ReleaseFundsRequest) returns (ReleaseFundsResponse);
+  rpc SettleTrade(SettleTradeRequest) returns (SettleTradeResponse);
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+}
+
+message ReserveFundsRequest {
+  string idempotency_key = 1;
+  string account_id = 2;
+  string order_id = 3;
+  tickr.common.v1.Money amount = 4;
+}
+
+message ReserveFundsResponse {
+  string reservation_id = 1;
+  string status = 2;
+  google.protobuf.Timestamp reserved_at = 3;
+}
+
+message ReleaseFundsRequest {
+  string idempotency_key = 1;
+  string reservation_id = 2;
+  tickr.common.v1.Money amount = 3;
+}
+
+message ReleaseFundsResponse {
+  string reservation_id = 1;
+  string status = 2;
+}
+
+message SettleTradeRequest {
+  string idempotency_key = 1;
+  string trade_id = 2;
+  string reservation_id = 3;
+  tickr.common.v1.Money settlement_amount = 4;
+}
+
+message SettleTradeResponse {
+  string settlement_id = 1;
+  string ledger_transaction_id = 2;
+  google.protobuf.Timestamp settled_at = 3;
+}
+
+message GetBalanceRequest {
+  string account_id = 1;
+  string currency = 2;
+}
+
+message GetBalanceResponse {
+  string account_id = 1;
+  tickr.common.v1.Money available = 2;
+  tickr.common.v1.Money reserved = 3;
+}

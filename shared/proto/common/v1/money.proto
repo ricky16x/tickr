@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package tickr.common.v1;
+
+option go_package = "github.com/tickr/tickr/shared/gen/go/common/v1;commonv1";
+
+// Money represents a monetary amount in integer minor units (e.g. paise for INR, cents for USD).
+// Authoritative financial calculations must never use floating-point types.
+message Money {
+  string currency = 1; // ISO 4217 currency code: "INR", "USD"
+  int64 minor_units = 2; // Amount in smallest currency unit (100 minor units = 1 major unit)
+  int32 scale = 3; // Decimal scale, typically 2 (10^-2)
+}
+
+// DecimalQuantity represents fixed-point asset quantities.
+message DecimalQuantity {
+  int64 units = 1;
+  int32 scale = 2;
+}

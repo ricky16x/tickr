@@ -1,0 +1,13 @@
+{
+  "name": "tickr-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "frontend/trading-dashboard"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=frontend/trading-dashboard run dev",
+    "build:web": "npm --workspace=frontend/trading-dashboard run build",
+    "lint:web": "npm --workspace=frontend/trading-dashboard run lint"
+  }
+}

@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package tickr.analytics.v1;
+
+import "common/v1/money.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tickr/tickr/shared/gen/go/analytics/v1;analyticsv1";
+
+// AnalyticsService provides computational indicators, risk metrics, and historical backtesting.
+service AnalyticsService {
+  rpc RunBacktest(RunBacktestRequest) returns (RunBacktestResponse);
+  rpc ComputeRiskMetrics(ComputeRiskMetricsRequest) returns (ComputeRiskMetricsResponse);
+}
+
+message RunBacktestRequest {
+  string request_id = 1;
+  string strategy_id = 2;
+  string exchange_id = 3;
+  string symbol = 4;
+  google.protobuf.Timestamp start_time = 5;
+  google.protobuf.Timestamp end_time = 6;
+  tickr.common.v1.Money initial_capital = 7;
+}
+
+message RunBacktestResponse {
+  string backtest_run_id = 1;
+  double total_return_pct = 2;
+  double sharpe_ratio = 3;
+  double max_drawdown_pct = 4;
+}
+
+message ComputeRiskMetricsRequest {
+  string account_id = 1;
+  repeated double periodic_returns = 2;
+  double risk_free_rate = 3;
+}
+
+message ComputeRiskMetricsResponse {
+  double sharpe_ratio = 1;
+  double sortino_ratio = 2;
+  double historical_volatility = 3;
+  double max_drawdown_pct = 4;
+  double value_at_risk_95 = 5;
+}

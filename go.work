@@ -1,0 +1,16 @@
+go 1.24
+
+use (
+	./apps/market-simulation/instrument-service
+	./apps/market-simulation/market-admin-service
+	./apps/market-simulation/market-data-api
+	./apps/market-simulation/market-engine
+	./apps/trading-platform/api-gateway
+	./apps/trading-platform/ledger-service
+	./apps/trading-platform/matching-engine
+	./apps/trading-platform/notification-service
+	./apps/trading-platform/order-service
+	./apps/trading-platform/portfolio-service
+	./apps/trading-platform/user-service
+	./pkg
+)

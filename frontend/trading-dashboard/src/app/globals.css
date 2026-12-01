@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #0b0e11;
+  --bg-surface: #12161c;
+  --border-subtle: #202630;
+  --text-primary: #e6ebf1;
+  --text-secondary: #8b95a5;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-feature-settings: "tnum" on, "lnum" on;
+}

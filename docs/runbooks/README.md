@@ -1,0 +1,27 @@
+# Local Infrastructure Runbook
+
+## Start Infrastructure
+
+```bash
+cp .env.example .env   # if not already present
+make dev               # starts PostgreSQL, MongoDB, Redis, Kafka, RabbitMQ + init jobs
+```
+
+## Verify Health & Connectivity
+
+```bash
+make verify-infra
+make migrate
+```
+
+## Stop Infrastructure
+
+```bash
+make down              # stops containers while preserving persistent volumes
+```
+
+To wipe local volumes and reset databases from scratch:
+
+```bash
+docker compose down -v
+```

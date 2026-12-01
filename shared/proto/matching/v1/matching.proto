@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package tickr.matching.v1;
+
+import "common/v1/money.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tickr/tickr/shared/gen/go/matching/v1;matchingv1";
+
+// MatchingService exposes per-instrument deterministic order-matching commands.
+service MatchingService {
+  rpc EnqueueCommand(EnqueueCommandRequest) returns (EnqueueCommandResponse);
+}
+
+enum CommandType {
+  COMMAND_TYPE_UNSPECIFIED = 0;
+  COMMAND_TYPE_SUBMIT = 1;
+  COMMAND_TYPE_CANCEL = 2;
+  COMMAND_TYPE_MODIFY = 3;
+}
+
+message EnqueueCommandRequest {
+  string command_id = 1;
+  string order_id = 2;
+  string exchange_id = 3;
+  string symbol = 4;
+  CommandType command_type = 5;
+  int64 quantity = 6;
+  tickr.common.v1.Money price = 7;
+}
+
+message EnqueueCommandResponse {
+  string command_id = 1;
+  bool accepted = 2;
+  google.protobuf.Timestamp enqueued_at = 3;
+}

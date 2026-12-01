@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tickr.local/schemas/events/envelope.schema.json",
+  "title": "TICKR Event Envelope",
+  "description": "Mandatory metadata envelope for all Kafka and RabbitMQ domain events.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "event_version",
+    "aggregate_id",
+    "event_timestamp",
+    "correlation_id",
+    "producer_id",
+    "payload"
+  ],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "event_type": { "type": "string", "minLength": 1 },
+    "event_version": { "type": "string", "pattern": "^v[0-9]+$" },
+    "aggregate_id": { "type": "string", "minLength": 1 },
+    "event_timestamp": { "type": "string", "format": "date-time" },
+    "correlation_id": { "type": "string", "minLength": 1 },
+    "causation_id": { "type": "string" },
+    "producer_id": { "type": "string", "minLength": 1 },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package tickr.common.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tickr/tickr/shared/gen/go/common/v1;commonv1";
+
+// EventEnvelope defines the mandatory metadata carried by every asynchronous TICKR event.
+message EventEnvelope {
+  string event_id = 1;
+  string event_type = 2;
+  string event_version = 3;
+  string aggregate_id = 4;
+  google.protobuf.Timestamp event_timestamp = 5;
+  string correlation_id = 6;
+  string causation_id = 7;
+  string producer_id = 8;
+}
