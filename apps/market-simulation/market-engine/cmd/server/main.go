@@ -113,9 +113,7 @@ func run() int {
 	pub := publisher.New(producer, redisClient, reg, log)
 
 	var pumpWG sync.WaitGroup
-	pumpWG.Add(1)
-	go func() {
-		defer pumpWG.Done()
+	pumpWG.Go(func() {
 		for {
 			select {
 			case <-rootCtx.Done():
@@ -130,7 +128,7 @@ func run() int {
 				pub.PublishScenarioChange(rootCtx, sc)
 			}
 		}
-	}()
+	})
 
 	if persisted.Status == sim.StatusRunning {
 		log.Info("recovering previously running simulation", "tick_sequence", persisted.Config.TickSequence)

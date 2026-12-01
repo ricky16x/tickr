@@ -401,19 +401,11 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 	jobs := make(chan *instrumentState, len(states))
 	results := make(chan workResult, len(states))
 
-	workers := e.workerCount
-	if len(states) < workers {
-		workers = len(states)
-	}
-	if workers < 1 {
-		workers = 1
-	}
+	workers := max(min(len(states), e.workerCount), 1)
 
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			for st := range jobs {
 				if ctx.Err() != nil {
 					return
@@ -448,7 +440,7 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 				candles := e.candles.recordTick(t)
 				results <- workResult{tick: t, book: book, candles: candles}
 			}
-		}()
+		})
 	}
 
 	for _, st := range states {

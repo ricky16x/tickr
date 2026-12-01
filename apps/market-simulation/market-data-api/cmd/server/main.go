@@ -123,13 +123,11 @@ func run() int {
 		log.Warn("kafka consumer unavailable at startup; continuing with REST/gRPC DB queries", "error", err)
 	} else {
 		proc := consumer.NewProcessor(quoteAgg, candleAgg, bookMgr, redisClient, broadcaster, dlqProd, reg, log, consumer.Config{})
-		consumerWG.Add(1)
-		go func() {
-			defer consumerWG.Done()
+		consumerWG.Go(func() {
 			if err := kConsumer.Run(rootCtx, proc.HandleMessage); err != nil {
 				log.Error("kafka consumer exited with error", "error", err)
 			}
-		}()
+		})
 	}
 
 	probe := health.NewProbe(cfg.ServiceName)

@@ -33,7 +33,7 @@ func TestPostgresUserAuthRefreshRotationAndConcurrency(t *testing.T) {
 	// 1. Concurrent duplicate registration with same normalized email must allow exactly one creation
 	var created atomic.Int32
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
+	for idx := range 6 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -45,7 +45,7 @@ func TestPostgresUserAuthRefreshRotationAndConcurrency(t *testing.T) {
 			if regErr == nil {
 				created.Add(1)
 			}
-		}(i)
+		}(idx)
 	}
 	wg.Wait()
 	if created.Load() != 1 {

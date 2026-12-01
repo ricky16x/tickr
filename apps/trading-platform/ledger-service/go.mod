@@ -8,7 +8,7 @@ require (
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 	tickr/pkg v0.0.0
-	tickr/shared/gen/go v0.0.0-00010101000000-000000000000
+	tickr/shared/gen/go v0.0.0
 )
 
 require (

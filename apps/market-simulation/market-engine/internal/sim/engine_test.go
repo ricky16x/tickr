@@ -41,7 +41,7 @@ func TestDeterministicSeededReproducibility(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	for step := 0; step < 15; step++ {
+	for step := range 15 {
 		b1, err := e1.StepOnce(ctx)
 		if err != nil {
 			t.Fatalf("e1 step %d: %v", step, err)
@@ -154,8 +154,7 @@ func TestConcurrentLifecyclePauseResumeSpeedReset(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	e.Start(ctx)
 	select {

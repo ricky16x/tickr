@@ -46,7 +46,7 @@ func TestRefreshTokenAndRateLimiter(t *testing.T) {
 
 	rl := auth.NewRateLimiter(nil)
 	ctx := context.Background()
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if !rl.Allow(ctx, "login:ip:127.0.0.1", 3, time.Minute) {
 			t.Fatalf("request %d unexpectedly rate-limited", i+1)
 		}

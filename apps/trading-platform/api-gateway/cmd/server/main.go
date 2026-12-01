@@ -84,11 +84,9 @@ func run() int {
 	defer hub.CloseAll()
 
 	var relayWG sync.WaitGroup
-	relayWG.Add(1)
-	go func() {
-		defer relayWG.Done()
+	relayWG.Go(func() {
 		hub.RelayFromMarketStream(rootCtx, marketv1.NewMarketDataServiceClient(mdConn))
-	}()
+	})
 
 	probe := health.NewProbe(cfg.ServiceName)
 	reg := metrics.NewRegistry(cfg.ServiceName)

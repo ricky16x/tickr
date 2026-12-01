@@ -360,8 +360,8 @@ func (c *Client) matches(channel, instrumentID string) bool {
 	if _, exact := instSet[strings.ToUpper(instrumentID)]; exact {
 		return true
 	}
-	if idx := strings.IndexByte(instrumentID, ':'); idx >= 0 {
-		sym := strings.ToUpper(instrumentID[idx+1:])
+	if _, after, ok := strings.Cut(instrumentID, ":"); ok {
+		sym := strings.ToUpper(after)
 		if _, matchSym := instSet[sym]; matchSym {
 			return true
 		}

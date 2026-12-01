@@ -61,10 +61,7 @@ func (s *instrumentState) stepPrice(dtSeconds float64, scen ScenarioParams) (new
 	}
 
 	rawNext := float64(s.lastPriceMinor) * math.Exp(logReturn)
-	nextMinor := roundToTick(int64(math.Round(rawNext)), s.spec.TickSizeMinor)
-	if nextMinor < s.spec.TickSizeMinor {
-		nextMinor = s.spec.TickSizeMinor
-	}
+	nextMinor := max(roundToTick(int64(math.Round(rawNext)), s.spec.TickSizeMinor), s.spec.TickSizeMinor)
 	s.lastPriceMinor = nextMinor
 
 	// Synthetic volume scales with volatility regime, shocks, and randomized log-normal noise
@@ -92,16 +89,10 @@ func (s *instrumentState) buildSyntheticOrderBook(midMinor int64, effectiveVol f
 	if s.shockDecayTicks > 0 {
 		halfSpreadBps *= 1.8
 	}
-	halfSpreadMinor := int64(math.Round(float64(midMinor) * (halfSpreadBps / 10000.0)))
-	if halfSpreadMinor < tick {
-		halfSpreadMinor = tick
-	}
+	halfSpreadMinor := max(int64(math.Round(float64(midMinor)*(halfSpreadBps/10000.0))), tick)
 	halfSpreadMinor = roundToTick(halfSpreadMinor, tick)
 
-	bestBid := roundToTick(midMinor-halfSpreadMinor, tick)
-	if bestBid < tick {
-		bestBid = tick
-	}
+	bestBid := max(roundToTick(midMinor-halfSpreadMinor, tick), tick)
 	bestAsk := roundToTick(midMinor+halfSpreadMinor, tick)
 	if bestAsk <= bestBid {
 		bestAsk = bestBid + tick
@@ -111,10 +102,7 @@ func (s *instrumentState) buildSyntheticOrderBook(midMinor int64, effectiveVol f
 	asks = make([]BookLevel, 0, levels)
 	for lvl := 0; lvl < levels; lvl++ {
 		offset := int64(lvl) * tick * maxInt64(1, int64(math.Ceil(scen.SpreadMultiplier)))
-		bidPx := bestBid - offset
-		if bidPx < tick {
-			bidPx = tick
-		}
+		bidPx := max(bestBid-offset, tick)
 		askPx := bestAsk + offset
 
 		depthScale := scen.LiquidityMultiplier * float64(lvl+1)

@@ -101,15 +101,13 @@ func TestLedgerDoubleEntryImmutabilityPartialSettlementAndConcurrency(t *testing
 	var succeeded atomic.Int32
 	var wg sync.WaitGroup
 	reqAmt, _ := money.New(1500, money.USD)
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
+	for range 20 {
+		wg.Go(func() {
 			_, rErr := st.ReserveFunds(ctx, uuid.NewString(), usdAcct, userID, "conc", reqAmt, nil, "corr-conc")
 			if rErr == nil {
 				succeeded.Add(1)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 

@@ -75,7 +75,7 @@ func TestWebSocketSubscribeBroadcastUnsubscribeAndSlowClientIsolation(t *testing
 	gotCh := make(chan Event, 25)
 	errCh := make(chan error, 1)
 	go func() {
-		for i := 0; i < 25; i++ {
+		for range 25 {
 			var got Event
 			_ = c1.SetReadDeadline(time.Now().Add(3 * time.Second))
 			if err := c1.ReadJSON(&got); err != nil {

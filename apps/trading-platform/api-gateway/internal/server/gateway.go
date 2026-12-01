@@ -198,15 +198,16 @@ func extractOptionalWSToken(r *http.Request) (string, bool) {
 }
 
 func sanitizeReverseProxy(target *url.URL) *httputil.ReverseProxy {
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	origDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		origDirector(req)
-		req.Header.Del("X-User-ID")
-		req.Header.Del("X-Verified-User-ID")
-		req.Header.Del("X-User-Roles")
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.SetXForwarded()
+			pr.Out.Host = pr.In.Host
+			pr.Out.Header.Del("X-User-ID")
+			pr.Out.Header.Del("X-Verified-User-ID")
+			pr.Out.Header.Del("X-User-Roles")
+		},
 	}
-	return proxy
 }
 
 func withGatewayHeaders(next http.Handler) http.Handler {

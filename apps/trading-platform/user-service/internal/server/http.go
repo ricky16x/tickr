@@ -431,8 +431,7 @@ func writeError(w http.ResponseWriter, err error) {
 	status := apperrors.HTTPStatusFromError(err)
 	code := apperrors.CodeInternal
 	msg := "internal server error"
-	var appErr *apperrors.AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*apperrors.AppError](err); ok {
 		code = appErr.Code
 		msg = appErr.Message
 	}
