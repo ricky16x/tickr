@@ -1,5 +1,7 @@
 # Local Infrastructure Runbook
 
+> Full-stack operation, observability, alerts and incident playbooks: see [operations.md](operations.md).
+
 ## Start Infrastructure
 
 ```bash

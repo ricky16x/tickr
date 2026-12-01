@@ -1,5 +1,7 @@
 # Event & Messaging Architecture
 
+> Producer/consumer map, delivery guarantees and recovery: [flows.md](flows.md).
+
 ## Kafka (Event Streaming)
 
 Topics pre-created by [init-kafka-topics.sh](../../scripts/init-kafka-topics.sh):

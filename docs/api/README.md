@@ -1,5 +1,7 @@
 # API & Service Contracts
 
+> WebSocket protocol, error model and client conventions: [realtime-and-errors.md](realtime-and-errors.md).
+
 ## Public Market Data REST API (`market-data-api`, default `:8083`)
 
 - `GET /api/v1/market/exchanges`

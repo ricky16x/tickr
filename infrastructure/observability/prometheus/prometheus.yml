@@ -1,0 +1,77 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - /etc/prometheus/rules.yml
+
+scrape_configs:
+  - job_name: api-gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['api-gateway:8080']
+        labels: {service: api-gateway}
+  - job_name: instrument-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['instrument-service:8081']
+        labels: {service: instrument-service}
+  - job_name: market-engine
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['market-engine:8082']
+        labels: {service: market-engine}
+  - job_name: market-data-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['market-data-api:8083']
+        labels: {service: market-data-api}
+  - job_name: market-admin-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['market-admin-service:8084']
+        labels: {service: market-admin-service}
+  - job_name: user-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['user-service:8085']
+        labels: {service: user-service}
+  - job_name: ledger-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['ledger-service:8086']
+        labels: {service: ledger-service}
+  - job_name: order-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['order-service:8087']
+        labels: {service: order-service}
+  - job_name: matching-engine
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['matching-engine:8088']
+        labels: {service: matching-engine}
+  - job_name: portfolio-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['portfolio-service:8089']
+        labels: {service: portfolio-service}
+  - job_name: notification-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['notification-service:8090']
+        labels: {service: notification-service}
+  - job_name: analytics-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['analytics-service:8091']
+        labels: {service: analytics-service}
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ['rabbitmq:15692']
+  - job_name: kafka-exporter
+    static_configs:
+      - targets: ['kafka-exporter:9308']
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ['postgres-exporter:9187']

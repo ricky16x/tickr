@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1.7
+# C++20 analytics-service (HTTP/JSON :8091). Build context = repository root.
+FROM debian:bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      g++ cmake make pkg-config libssl-dev libjsoncpp-dev ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY apps/analytics-service apps/analytics-service
+# Release build without sanitizers and without the GoogleTest suite (tests run in CI via `make cpp-test`).
+RUN cmake -S apps/analytics-service -B /build -DCMAKE_BUILD_TYPE=Release \
+      -DENABLE_SANITIZERS=OFF -DTICKR_BUILD_TESTS=OFF \
+ && cmake --build /build --target analytics_service -j"$(nproc)"
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 libjsoncpp25 ca-certificates wget \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -r -g 10001 tickr && useradd -r -u 10001 -g tickr tickr
+COPY --from=build /build/analytics_service /usr/local/bin/analytics_service
+USER 10001:10001
+EXPOSE 8091
+ENTRYPOINT ["/usr/local/bin/analytics_service"]

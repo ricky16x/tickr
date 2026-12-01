@@ -1,0 +1,23 @@
+# Dependencies & build output
+node_modules/
+.next/
+coverage/
+build/
+dist/
+*.log
+
+# Local environment (copy from .env.example)
+.env
+
+# Partner/handoff specification files kept outside git
+INTRODUCTION.md
+INSTRUCTIONS.md
+sharable.txt
+HANDOFF_PHASE_9_10.md
+
+# OS / editor
+.DS_Store
+.idea/
+
+# Load-test reports
+tests/load/results/

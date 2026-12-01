@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage build for every Go service. Build context = repository root.
+#   docker build -f deployments/docker/Dockerfile.go-service \
+#     --build-arg SERVICE_DIR=apps/trading-platform/api-gateway -t tickr/api-gateway .
+ARG GO_VERSION=1.26
+
+FROM golang:${GO_VERSION}-alpine AS build
+ARG SERVICE_DIR
+RUN test -n "${SERVICE_DIR}" || (echo "SERVICE_DIR build-arg is required" >&2; exit 1)
+WORKDIR /src
+ENV CGO_ENABLED=0 GOFLAGS=-trimpath
+
+# 1) Module manifests first so dependency download is cached until go.mod/go.sum change.
+COPY go.work go.work.sum ./
+COPY pkg/go.mod pkg/go.su[m] pkg/
+COPY shared/gen/go/go.mod shared/gen/go/go.su[m] shared/gen/go/
+COPY apps/market-simulation/instrument-service/go.mod apps/market-simulation/instrument-service/go.su[m] apps/market-simulation/instrument-service/
+COPY apps/market-simulation/market-engine/go.mod apps/market-simulation/market-engine/go.su[m] apps/market-simulation/market-engine/
+COPY apps/market-simulation/market-data-api/go.mod apps/market-simulation/market-data-api/go.su[m] apps/market-simulation/market-data-api/
+COPY apps/market-simulation/market-admin-service/go.mod apps/market-simulation/market-admin-service/go.su[m] apps/market-simulation/market-admin-service/
+COPY apps/trading-platform/api-gateway/go.mod apps/trading-platform/api-gateway/go.su[m] apps/trading-platform/api-gateway/
+COPY apps/trading-platform/user-service/go.mod apps/trading-platform/user-service/go.su[m] apps/trading-platform/user-service/
+COPY apps/trading-platform/order-service/go.mod apps/trading-platform/order-service/go.su[m] apps/trading-platform/order-service/
+COPY apps/trading-platform/matching-engine/go.mod apps/trading-platform/matching-engine/go.su[m] apps/trading-platform/matching-engine/
+COPY apps/trading-platform/portfolio-service/go.mod apps/trading-platform/portfolio-service/go.su[m] apps/trading-platform/portfolio-service/
+COPY apps/trading-platform/ledger-service/go.mod apps/trading-platform/ledger-service/go.su[m] apps/trading-platform/ledger-service/
+COPY apps/trading-platform/notification-service/go.mod apps/trading-platform/notification-service/go.su[m] apps/trading-platform/notification-service/
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+# 2) Sources, then compile only the requested service.
+COPY pkg pkg
+COPY shared/gen/go shared/gen/go
+COPY apps/market-simulation apps/market-simulation
+COPY apps/trading-platform apps/trading-platform
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    cd "${SERVICE_DIR}" && go build -ldflags="-s -w" -o /out/service ./cmd/server
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata \
+ && addgroup -S -g 10001 tickr && adduser -S -u 10001 -G tickr tickr
+COPY --from=build /out/service /usr/local/bin/service
+USER 10001:10001
+# HTTP port is set per service through its own *_HTTP_ADDR variable; healthchecks live in compose/k8s.
+ENTRYPOINT ["/usr/local/bin/service"]

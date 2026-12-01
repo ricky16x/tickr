@@ -70,6 +70,10 @@ func run() int {
 		jwtSecret = "tickr-dev-jwt-secret-change-in-production-2026"
 		log.Warn("JWT_SECRET not set; using development fallback secret")
 	}
+	if err := config.CheckSecret(cfg.Environment, "JWT_SECRET", jwtSecret); err != nil {
+		log.Error("insecure configuration", "error", err)
+		return 1
+	}
 	accessTTL := envDuration("JWT_ACCESS_TTL", 15*time.Minute)
 	refreshTTL := envDuration("JWT_REFRESH_TTL", 7*24*time.Hour)
 	tokens, err := pkgauth.NewTokenManager(jwtSecret, accessTTL)

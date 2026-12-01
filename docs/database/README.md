@@ -1,5 +1,7 @@
 # Database Architecture & Ownership
 
+> Entity-relationship diagrams: [erd.md](erd.md).
+
 TICKR enforces strict ownership separation across three database engines:
 
 ## 1. PostgreSQL (Authoritative Transactional Database)
