@@ -1215,6 +1215,158 @@ func (x *ReconcileResponse) GetDiscrepancyCount() int64 {
 	return 0
 }
 
+type CreditTradeProceedsRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	IdempotencyKey   string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	TradingAccountId string                 `protobuf:"bytes,2,opt,name=trading_account_id,json=tradingAccountId,proto3" json:"trading_account_id,omitempty"`
+	OwnerUserId      string                 `protobuf:"bytes,3,opt,name=owner_user_id,json=ownerUserId,proto3" json:"owner_user_id,omitempty"`
+	ReferenceId      string                 `protobuf:"bytes,4,opt,name=reference_id,json=referenceId,proto3" json:"reference_id,omitempty"`
+	Proceeds         *v1.Money              `protobuf:"bytes,5,opt,name=proceeds,proto3" json:"proceeds,omitempty"`
+	CorrelationId    string                 `protobuf:"bytes,6,opt,name=correlation_id,json=correlationId,proto3" json:"correlation_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *CreditTradeProceedsRequest) Reset() {
+	*x = CreditTradeProceedsRequest{}
+	mi := &file_ledger_v1_ledger_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreditTradeProceedsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreditTradeProceedsRequest) ProtoMessage() {}
+
+func (x *CreditTradeProceedsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ledger_v1_ledger_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreditTradeProceedsRequest.ProtoReflect.Descriptor instead.
+func (*CreditTradeProceedsRequest) Descriptor() ([]byte, []int) {
+	return file_ledger_v1_ledger_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *CreditTradeProceedsRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *CreditTradeProceedsRequest) GetTradingAccountId() string {
+	if x != nil {
+		return x.TradingAccountId
+	}
+	return ""
+}
+
+func (x *CreditTradeProceedsRequest) GetOwnerUserId() string {
+	if x != nil {
+		return x.OwnerUserId
+	}
+	return ""
+}
+
+func (x *CreditTradeProceedsRequest) GetReferenceId() string {
+	if x != nil {
+		return x.ReferenceId
+	}
+	return ""
+}
+
+func (x *CreditTradeProceedsRequest) GetProceeds() *v1.Money {
+	if x != nil {
+		return x.Proceeds
+	}
+	return nil
+}
+
+func (x *CreditTradeProceedsRequest) GetCorrelationId() string {
+	if x != nil {
+		return x.CorrelationId
+	}
+	return ""
+}
+
+type CreditTradeProceedsResponse struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	SettlementId        string                 `protobuf:"bytes,1,opt,name=settlement_id,json=settlementId,proto3" json:"settlement_id,omitempty"`
+	LedgerTransactionId string                 `protobuf:"bytes,2,opt,name=ledger_transaction_id,json=ledgerTransactionId,proto3" json:"ledger_transaction_id,omitempty"`
+	SettledAt           *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=settled_at,json=settledAt,proto3" json:"settled_at,omitempty"`
+	AvailableBalance    *v1.Money              `protobuf:"bytes,4,opt,name=available_balance,json=availableBalance,proto3" json:"available_balance,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *CreditTradeProceedsResponse) Reset() {
+	*x = CreditTradeProceedsResponse{}
+	mi := &file_ledger_v1_ledger_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreditTradeProceedsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreditTradeProceedsResponse) ProtoMessage() {}
+
+func (x *CreditTradeProceedsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ledger_v1_ledger_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreditTradeProceedsResponse.ProtoReflect.Descriptor instead.
+func (*CreditTradeProceedsResponse) Descriptor() ([]byte, []int) {
+	return file_ledger_v1_ledger_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *CreditTradeProceedsResponse) GetSettlementId() string {
+	if x != nil {
+		return x.SettlementId
+	}
+	return ""
+}
+
+func (x *CreditTradeProceedsResponse) GetLedgerTransactionId() string {
+	if x != nil {
+		return x.LedgerTransactionId
+	}
+	return ""
+}
+
+func (x *CreditTradeProceedsResponse) GetSettledAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SettledAt
+	}
+	return nil
+}
+
+func (x *CreditTradeProceedsResponse) GetAvailableBalance() *v1.Money {
+	if x != nil {
+		return x.AvailableBalance
+	}
+	return nil
+}
+
 var File_ledger_v1_ledger_proto protoreflect.FileDescriptor
 
 const file_ledger_v1_ledger_proto_rawDesc = "" +
@@ -1312,14 +1464,28 @@ const file_ledger_v1_ledger_proto_rawDesc = "" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x121\n" +
 	"\x14checked_transactions\x18\x03 \x01(\x03R\x13checkedTransactions\x12)\n" +
 	"\x10checked_accounts\x18\x04 \x01(\x03R\x0fcheckedAccounts\x12+\n" +
-	"\x11discrepancy_count\x18\x05 \x01(\x03R\x10discrepancyCount2\xe6\x06\n" +
+	"\x11discrepancy_count\x18\x05 \x01(\x03R\x10discrepancyCount\"\x95\x02\n" +
+	"\x1aCreditTradeProceedsRequest\x12'\n" +
+	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12,\n" +
+	"\x12trading_account_id\x18\x02 \x01(\tR\x10tradingAccountId\x12\"\n" +
+	"\rowner_user_id\x18\x03 \x01(\tR\vownerUserId\x12!\n" +
+	"\freference_id\x18\x04 \x01(\tR\vreferenceId\x122\n" +
+	"\bproceeds\x18\x05 \x01(\v2\x16.tickr.common.v1.MoneyR\bproceeds\x12%\n" +
+	"\x0ecorrelation_id\x18\x06 \x01(\tR\rcorrelationId\"\xf6\x01\n" +
+	"\x1bCreditTradeProceedsResponse\x12#\n" +
+	"\rsettlement_id\x18\x01 \x01(\tR\fsettlementId\x122\n" +
+	"\x15ledger_transaction_id\x18\x02 \x01(\tR\x13ledgerTransactionId\x129\n" +
+	"\n" +
+	"settled_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tsettledAt\x12C\n" +
+	"\x11available_balance\x18\x04 \x01(\v2\x16.tickr.common.v1.MoneyR\x10availableBalance2\xd8\a\n" +
 	"\rLedgerService\x12^\n" +
 	"\rCreateAccount\x12%.tickr.ledger.v1.CreateAccountRequest\x1a&.tickr.ledger.v1.CreateAccountResponse\x12[\n" +
 	"\fReserveFunds\x12$.tickr.ledger.v1.ReserveFundsRequest\x1a%.tickr.ledger.v1.ReserveFundsResponse\x12[\n" +
 	"\fReleaseFunds\x12$.tickr.ledger.v1.ReleaseFundsRequest\x1a%.tickr.ledger.v1.ReleaseFundsResponse\x12j\n" +
 	"\x11ExpireReservation\x12).tickr.ledger.v1.ExpireReservationRequest\x1a*.tickr.ledger.v1.ExpireReservationResponse\x12a\n" +
 	"\x0eGetReservation\x12&.tickr.ledger.v1.GetReservationRequest\x1a'.tickr.ledger.v1.GetReservationResponse\x12X\n" +
-	"\vSettleTrade\x12#.tickr.ledger.v1.SettleTradeRequest\x1a$.tickr.ledger.v1.SettleTradeResponse\x12U\n" +
+	"\vSettleTrade\x12#.tickr.ledger.v1.SettleTradeRequest\x1a$.tickr.ledger.v1.SettleTradeResponse\x12p\n" +
+	"\x13CreditTradeProceeds\x12+.tickr.ledger.v1.CreditTradeProceedsRequest\x1a,.tickr.ledger.v1.CreditTradeProceedsResponse\x12U\n" +
 	"\n" +
 	"GetBalance\x12\".tickr.ledger.v1.GetBalanceRequest\x1a#.tickr.ledger.v1.GetBalanceResponse\x12g\n" +
 	"\x10ListUserBalances\x12(.tickr.ledger.v1.ListUserBalancesRequest\x1a).tickr.ledger.v1.ListUserBalancesResponse\x12R\n" +
@@ -1338,72 +1504,79 @@ func file_ledger_v1_ledger_proto_rawDescGZIP() []byte {
 	return file_ledger_v1_ledger_proto_rawDescData
 }
 
-var file_ledger_v1_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_ledger_v1_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_ledger_v1_ledger_proto_goTypes = []any{
-	(*CreateAccountRequest)(nil),      // 0: tickr.ledger.v1.CreateAccountRequest
-	(*CreateAccountResponse)(nil),     // 1: tickr.ledger.v1.CreateAccountResponse
-	(*ReserveFundsRequest)(nil),       // 2: tickr.ledger.v1.ReserveFundsRequest
-	(*ReserveFundsResponse)(nil),      // 3: tickr.ledger.v1.ReserveFundsResponse
-	(*ReleaseFundsRequest)(nil),       // 4: tickr.ledger.v1.ReleaseFundsRequest
-	(*ReleaseFundsResponse)(nil),      // 5: tickr.ledger.v1.ReleaseFundsResponse
-	(*ExpireReservationRequest)(nil),  // 6: tickr.ledger.v1.ExpireReservationRequest
-	(*ExpireReservationResponse)(nil), // 7: tickr.ledger.v1.ExpireReservationResponse
-	(*GetReservationRequest)(nil),     // 8: tickr.ledger.v1.GetReservationRequest
-	(*GetReservationResponse)(nil),    // 9: tickr.ledger.v1.GetReservationResponse
-	(*SettleTradeRequest)(nil),        // 10: tickr.ledger.v1.SettleTradeRequest
-	(*SettleTradeResponse)(nil),       // 11: tickr.ledger.v1.SettleTradeResponse
-	(*GetBalanceRequest)(nil),         // 12: tickr.ledger.v1.GetBalanceRequest
-	(*GetBalanceResponse)(nil),        // 13: tickr.ledger.v1.GetBalanceResponse
-	(*ListUserBalancesRequest)(nil),   // 14: tickr.ledger.v1.ListUserBalancesRequest
-	(*ListUserBalancesResponse)(nil),  // 15: tickr.ledger.v1.ListUserBalancesResponse
-	(*ReconcileRequest)(nil),          // 16: tickr.ledger.v1.ReconcileRequest
-	(*ReconcileResponse)(nil),         // 17: tickr.ledger.v1.ReconcileResponse
-	(*v1.Money)(nil),                  // 18: tickr.common.v1.Money
-	(*timestamppb.Timestamp)(nil),     // 19: google.protobuf.Timestamp
+	(*CreateAccountRequest)(nil),        // 0: tickr.ledger.v1.CreateAccountRequest
+	(*CreateAccountResponse)(nil),       // 1: tickr.ledger.v1.CreateAccountResponse
+	(*ReserveFundsRequest)(nil),         // 2: tickr.ledger.v1.ReserveFundsRequest
+	(*ReserveFundsResponse)(nil),        // 3: tickr.ledger.v1.ReserveFundsResponse
+	(*ReleaseFundsRequest)(nil),         // 4: tickr.ledger.v1.ReleaseFundsRequest
+	(*ReleaseFundsResponse)(nil),        // 5: tickr.ledger.v1.ReleaseFundsResponse
+	(*ExpireReservationRequest)(nil),    // 6: tickr.ledger.v1.ExpireReservationRequest
+	(*ExpireReservationResponse)(nil),   // 7: tickr.ledger.v1.ExpireReservationResponse
+	(*GetReservationRequest)(nil),       // 8: tickr.ledger.v1.GetReservationRequest
+	(*GetReservationResponse)(nil),      // 9: tickr.ledger.v1.GetReservationResponse
+	(*SettleTradeRequest)(nil),          // 10: tickr.ledger.v1.SettleTradeRequest
+	(*SettleTradeResponse)(nil),         // 11: tickr.ledger.v1.SettleTradeResponse
+	(*GetBalanceRequest)(nil),           // 12: tickr.ledger.v1.GetBalanceRequest
+	(*GetBalanceResponse)(nil),          // 13: tickr.ledger.v1.GetBalanceResponse
+	(*ListUserBalancesRequest)(nil),     // 14: tickr.ledger.v1.ListUserBalancesRequest
+	(*ListUserBalancesResponse)(nil),    // 15: tickr.ledger.v1.ListUserBalancesResponse
+	(*ReconcileRequest)(nil),            // 16: tickr.ledger.v1.ReconcileRequest
+	(*ReconcileResponse)(nil),           // 17: tickr.ledger.v1.ReconcileResponse
+	(*CreditTradeProceedsRequest)(nil),  // 18: tickr.ledger.v1.CreditTradeProceedsRequest
+	(*CreditTradeProceedsResponse)(nil), // 19: tickr.ledger.v1.CreditTradeProceedsResponse
+	(*v1.Money)(nil),                    // 20: tickr.common.v1.Money
+	(*timestamppb.Timestamp)(nil),       // 21: google.protobuf.Timestamp
 }
 var file_ledger_v1_ledger_proto_depIdxs = []int32{
-	18, // 0: tickr.ledger.v1.CreateAccountRequest.initial_funding:type_name -> tickr.common.v1.Money
-	18, // 1: tickr.ledger.v1.CreateAccountResponse.available:type_name -> tickr.common.v1.Money
-	18, // 2: tickr.ledger.v1.CreateAccountResponse.reserved:type_name -> tickr.common.v1.Money
-	18, // 3: tickr.ledger.v1.ReserveFundsRequest.amount:type_name -> tickr.common.v1.Money
-	19, // 4: tickr.ledger.v1.ReserveFundsRequest.expires_at:type_name -> google.protobuf.Timestamp
-	19, // 5: tickr.ledger.v1.ReserveFundsResponse.reserved_at:type_name -> google.protobuf.Timestamp
-	18, // 6: tickr.ledger.v1.ReserveFundsResponse.remaining_amount:type_name -> tickr.common.v1.Money
-	18, // 7: tickr.ledger.v1.ReleaseFundsRequest.amount:type_name -> tickr.common.v1.Money
-	18, // 8: tickr.ledger.v1.ReleaseFundsResponse.remaining_amount:type_name -> tickr.common.v1.Money
-	18, // 9: tickr.ledger.v1.GetReservationResponse.original_amount:type_name -> tickr.common.v1.Money
-	18, // 10: tickr.ledger.v1.GetReservationResponse.remaining_amount:type_name -> tickr.common.v1.Money
-	18, // 11: tickr.ledger.v1.GetReservationResponse.settled_amount:type_name -> tickr.common.v1.Money
-	18, // 12: tickr.ledger.v1.SettleTradeRequest.settlement_amount:type_name -> tickr.common.v1.Money
-	19, // 13: tickr.ledger.v1.SettleTradeResponse.settled_at:type_name -> google.protobuf.Timestamp
-	18, // 14: tickr.ledger.v1.SettleTradeResponse.remaining_reserved:type_name -> tickr.common.v1.Money
-	18, // 15: tickr.ledger.v1.GetBalanceResponse.available:type_name -> tickr.common.v1.Money
-	18, // 16: tickr.ledger.v1.GetBalanceResponse.reserved:type_name -> tickr.common.v1.Money
-	18, // 17: tickr.ledger.v1.GetBalanceResponse.total:type_name -> tickr.common.v1.Money
+	20, // 0: tickr.ledger.v1.CreateAccountRequest.initial_funding:type_name -> tickr.common.v1.Money
+	20, // 1: tickr.ledger.v1.CreateAccountResponse.available:type_name -> tickr.common.v1.Money
+	20, // 2: tickr.ledger.v1.CreateAccountResponse.reserved:type_name -> tickr.common.v1.Money
+	20, // 3: tickr.ledger.v1.ReserveFundsRequest.amount:type_name -> tickr.common.v1.Money
+	21, // 4: tickr.ledger.v1.ReserveFundsRequest.expires_at:type_name -> google.protobuf.Timestamp
+	21, // 5: tickr.ledger.v1.ReserveFundsResponse.reserved_at:type_name -> google.protobuf.Timestamp
+	20, // 6: tickr.ledger.v1.ReserveFundsResponse.remaining_amount:type_name -> tickr.common.v1.Money
+	20, // 7: tickr.ledger.v1.ReleaseFundsRequest.amount:type_name -> tickr.common.v1.Money
+	20, // 8: tickr.ledger.v1.ReleaseFundsResponse.remaining_amount:type_name -> tickr.common.v1.Money
+	20, // 9: tickr.ledger.v1.GetReservationResponse.original_amount:type_name -> tickr.common.v1.Money
+	20, // 10: tickr.ledger.v1.GetReservationResponse.remaining_amount:type_name -> tickr.common.v1.Money
+	20, // 11: tickr.ledger.v1.GetReservationResponse.settled_amount:type_name -> tickr.common.v1.Money
+	20, // 12: tickr.ledger.v1.SettleTradeRequest.settlement_amount:type_name -> tickr.common.v1.Money
+	21, // 13: tickr.ledger.v1.SettleTradeResponse.settled_at:type_name -> google.protobuf.Timestamp
+	20, // 14: tickr.ledger.v1.SettleTradeResponse.remaining_reserved:type_name -> tickr.common.v1.Money
+	20, // 15: tickr.ledger.v1.GetBalanceResponse.available:type_name -> tickr.common.v1.Money
+	20, // 16: tickr.ledger.v1.GetBalanceResponse.reserved:type_name -> tickr.common.v1.Money
+	20, // 17: tickr.ledger.v1.GetBalanceResponse.total:type_name -> tickr.common.v1.Money
 	13, // 18: tickr.ledger.v1.ListUserBalancesResponse.accounts:type_name -> tickr.ledger.v1.GetBalanceResponse
-	0,  // 19: tickr.ledger.v1.LedgerService.CreateAccount:input_type -> tickr.ledger.v1.CreateAccountRequest
-	2,  // 20: tickr.ledger.v1.LedgerService.ReserveFunds:input_type -> tickr.ledger.v1.ReserveFundsRequest
-	4,  // 21: tickr.ledger.v1.LedgerService.ReleaseFunds:input_type -> tickr.ledger.v1.ReleaseFundsRequest
-	6,  // 22: tickr.ledger.v1.LedgerService.ExpireReservation:input_type -> tickr.ledger.v1.ExpireReservationRequest
-	8,  // 23: tickr.ledger.v1.LedgerService.GetReservation:input_type -> tickr.ledger.v1.GetReservationRequest
-	10, // 24: tickr.ledger.v1.LedgerService.SettleTrade:input_type -> tickr.ledger.v1.SettleTradeRequest
-	12, // 25: tickr.ledger.v1.LedgerService.GetBalance:input_type -> tickr.ledger.v1.GetBalanceRequest
-	14, // 26: tickr.ledger.v1.LedgerService.ListUserBalances:input_type -> tickr.ledger.v1.ListUserBalancesRequest
-	16, // 27: tickr.ledger.v1.LedgerService.Reconcile:input_type -> tickr.ledger.v1.ReconcileRequest
-	1,  // 28: tickr.ledger.v1.LedgerService.CreateAccount:output_type -> tickr.ledger.v1.CreateAccountResponse
-	3,  // 29: tickr.ledger.v1.LedgerService.ReserveFunds:output_type -> tickr.ledger.v1.ReserveFundsResponse
-	5,  // 30: tickr.ledger.v1.LedgerService.ReleaseFunds:output_type -> tickr.ledger.v1.ReleaseFundsResponse
-	7,  // 31: tickr.ledger.v1.LedgerService.ExpireReservation:output_type -> tickr.ledger.v1.ExpireReservationResponse
-	9,  // 32: tickr.ledger.v1.LedgerService.GetReservation:output_type -> tickr.ledger.v1.GetReservationResponse
-	11, // 33: tickr.ledger.v1.LedgerService.SettleTrade:output_type -> tickr.ledger.v1.SettleTradeResponse
-	13, // 34: tickr.ledger.v1.LedgerService.GetBalance:output_type -> tickr.ledger.v1.GetBalanceResponse
-	15, // 35: tickr.ledger.v1.LedgerService.ListUserBalances:output_type -> tickr.ledger.v1.ListUserBalancesResponse
-	17, // 36: tickr.ledger.v1.LedgerService.Reconcile:output_type -> tickr.ledger.v1.ReconcileResponse
-	28, // [28:37] is the sub-list for method output_type
-	19, // [19:28] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	20, // 19: tickr.ledger.v1.CreditTradeProceedsRequest.proceeds:type_name -> tickr.common.v1.Money
+	21, // 20: tickr.ledger.v1.CreditTradeProceedsResponse.settled_at:type_name -> google.protobuf.Timestamp
+	20, // 21: tickr.ledger.v1.CreditTradeProceedsResponse.available_balance:type_name -> tickr.common.v1.Money
+	0,  // 22: tickr.ledger.v1.LedgerService.CreateAccount:input_type -> tickr.ledger.v1.CreateAccountRequest
+	2,  // 23: tickr.ledger.v1.LedgerService.ReserveFunds:input_type -> tickr.ledger.v1.ReserveFundsRequest
+	4,  // 24: tickr.ledger.v1.LedgerService.ReleaseFunds:input_type -> tickr.ledger.v1.ReleaseFundsRequest
+	6,  // 25: tickr.ledger.v1.LedgerService.ExpireReservation:input_type -> tickr.ledger.v1.ExpireReservationRequest
+	8,  // 26: tickr.ledger.v1.LedgerService.GetReservation:input_type -> tickr.ledger.v1.GetReservationRequest
+	10, // 27: tickr.ledger.v1.LedgerService.SettleTrade:input_type -> tickr.ledger.v1.SettleTradeRequest
+	18, // 28: tickr.ledger.v1.LedgerService.CreditTradeProceeds:input_type -> tickr.ledger.v1.CreditTradeProceedsRequest
+	12, // 29: tickr.ledger.v1.LedgerService.GetBalance:input_type -> tickr.ledger.v1.GetBalanceRequest
+	14, // 30: tickr.ledger.v1.LedgerService.ListUserBalances:input_type -> tickr.ledger.v1.ListUserBalancesRequest
+	16, // 31: tickr.ledger.v1.LedgerService.Reconcile:input_type -> tickr.ledger.v1.ReconcileRequest
+	1,  // 32: tickr.ledger.v1.LedgerService.CreateAccount:output_type -> tickr.ledger.v1.CreateAccountResponse
+	3,  // 33: tickr.ledger.v1.LedgerService.ReserveFunds:output_type -> tickr.ledger.v1.ReserveFundsResponse
+	5,  // 34: tickr.ledger.v1.LedgerService.ReleaseFunds:output_type -> tickr.ledger.v1.ReleaseFundsResponse
+	7,  // 35: tickr.ledger.v1.LedgerService.ExpireReservation:output_type -> tickr.ledger.v1.ExpireReservationResponse
+	9,  // 36: tickr.ledger.v1.LedgerService.GetReservation:output_type -> tickr.ledger.v1.GetReservationResponse
+	11, // 37: tickr.ledger.v1.LedgerService.SettleTrade:output_type -> tickr.ledger.v1.SettleTradeResponse
+	19, // 38: tickr.ledger.v1.LedgerService.CreditTradeProceeds:output_type -> tickr.ledger.v1.CreditTradeProceedsResponse
+	13, // 39: tickr.ledger.v1.LedgerService.GetBalance:output_type -> tickr.ledger.v1.GetBalanceResponse
+	15, // 40: tickr.ledger.v1.LedgerService.ListUserBalances:output_type -> tickr.ledger.v1.ListUserBalancesResponse
+	17, // 41: tickr.ledger.v1.LedgerService.Reconcile:output_type -> tickr.ledger.v1.ReconcileResponse
+	32, // [32:42] is the sub-list for method output_type
+	22, // [22:32] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_ledger_v1_ledger_proto_init() }
@@ -1417,7 +1590,7 @@ func file_ledger_v1_ledger_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ledger_v1_ledger_proto_rawDesc), len(file_ledger_v1_ledger_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -82,13 +82,33 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 	}))
 	defer orderUpstream.Close()
 
+	portfolioUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-User-ID") != "" || r.Header.Get("X-Verified-User-ID") != "user-real-42" {
+			t.Fatalf("unexpected portfolio identity headers: X-User-ID=%q X-Verified-User-ID=%q", r.Header.Get("X-User-ID"), r.Header.Get("X-Verified-User-ID"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"user_id":"user-real-42","accounts":[]}`))
+	}))
+	defer portfolioUpstream.Close()
+
+	analyticsUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-User-ID") != "" || r.Header.Get("X-Verified-User-ID") != "user-real-42" {
+			t.Fatalf("unexpected analytics identity headers: X-User-ID=%q X-Verified-User-ID=%q", r.Header.Get("X-User-ID"), r.Header.Get("X-Verified-User-ID"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"backtests":[{"run_id":"run-1","status":"COMPLETED"}]}`))
+	}))
+	defer analyticsUpstream.Close()
+
 	h := server.NewGatewayHandler(server.GatewayConfig{
-		MarketDataHTTPURL:   marketUpstream.URL,
-		UserServiceHTTPURL:  userUpstream.URL,
-		OrderServiceHTTPURL: orderUpstream.URL,
-		LedgerClient:        ledgerFake,
-		Tokens:              tm,
-		Hub:                 hub,
+		MarketDataHTTPURL:       marketUpstream.URL,
+		UserServiceHTTPURL:      userUpstream.URL,
+		OrderServiceHTTPURL:     orderUpstream.URL,
+		PortfolioServiceHTTPURL: portfolioUpstream.URL,
+		AnalyticsServiceHTTPURL: analyticsUpstream.URL,
+		LedgerClient:            ledgerFake,
+		Tokens:                  tm,
+		Hub:                     hub,
 	})
 
 	// 1. Public market endpoint accessible anonymously
@@ -231,5 +251,41 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 	var evB ws.Event
 	if err := ordConnB.ReadJSON(&evB); err == nil {
 		t.Fatalf("user B leaked user A private order event: %+v", evB)
+	}
+
+	// 7. /api/v1/portfolio/* and /ws/v1/portfolio enforce strict JWT isolation
+	unauthPort := httptest.NewRecorder()
+	h.ServeHTTP(unauthPort, httptest.NewRequest(http.MethodGet, "/api/v1/portfolio/summary", nil))
+	if unauthPort.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/v1/portfolio/summary, got %d", unauthPort.Code)
+	}
+	portReq := httptest.NewRequest(http.MethodGet, "/api/v1/portfolio/summary", nil)
+	portReq.Header.Set("Authorization", "Bearer "+tok)
+	portReq.Header.Set("X-User-ID", "spoofed-victim")
+	portRec := httptest.NewRecorder()
+	h.ServeHTTP(portRec, portReq)
+	if portRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authenticated /api/v1/portfolio/summary, got %d", portRec.Code)
+	}
+
+	portWSURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/ws/v1/portfolio"
+	_, pWSResp, pWSErr := websocket.DefaultDialer.Dial(portWSURL, nil)
+	if pWSErr == nil || pWSResp == nil || pWSResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on anonymous /ws/v1/portfolio, got resp=%v err=%v", pWSResp, pWSErr)
+	}
+
+	// 8. /api/v1/analytics/* enforces JWT auth and forwards verified user identity
+	unauthAnalytics := httptest.NewRecorder()
+	h.ServeHTTP(unauthAnalytics, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/backtests", nil))
+	if unauthAnalytics.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/v1/analytics/backtests, got %d", unauthAnalytics.Code)
+	}
+	analyticsReq := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/backtests", nil)
+	analyticsReq.Header.Set("Authorization", "Bearer "+tok)
+	analyticsReq.Header.Set("X-User-ID", "spoofed-victim")
+	analyticsRec := httptest.NewRecorder()
+	h.ServeHTTP(analyticsRec, analyticsReq)
+	if analyticsRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authenticated /api/v1/analytics/backtests, got %d", analyticsRec.Code)
 	}
 }

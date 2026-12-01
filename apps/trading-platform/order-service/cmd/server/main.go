@@ -142,6 +142,7 @@ func run() int {
 
 	var bgWG sync.WaitGroup
 	if len(cfg.KafkaBrokers) > 0 {
+		var dlqProd *kafka.Producer
 		p, pErr := kafka.NewProducer(kafka.ProducerConfig{
 			Brokers:  cfg.KafkaBrokers,
 			ClientID: serviceName,
@@ -149,6 +150,7 @@ func run() int {
 		if pErr != nil {
 			log.Warn("kafka producer unavailable; order_outbox will buffer until recovery", "error", pErr)
 		} else {
+			dlqProd = p
 			defer p.Close()
 			bgWG.Go(func() {
 				st.RunOutboxRelay(rootCtx, p, 100*time.Millisecond, log)
@@ -156,11 +158,15 @@ func run() int {
 		}
 
 		kc, cErr := kafka.NewConsumer(kafka.ConsumerConfig{
-			Brokers:  cfg.KafkaBrokers,
-			GroupID:  "order-service-exec-v1",
-			ClientID: serviceName,
-			Topics:   []string{"trading.orders.updated", "trading.orders.cancelled"},
-			Workers:  4,
+			Brokers:            cfg.KafkaBrokers,
+			GroupID:            "order-service-exec-v1",
+			ClientID:           serviceName,
+			Topics:             []string{"trading.orders.updated", "trading.orders.cancelled"},
+			Workers:            4,
+			MaxRetries:         3,
+			RetryBackoff:       100 * time.Millisecond,
+			DeadLetterTopic:    "system.deadletter.events",
+			DeadLetterProducer: dlqProd,
 		}, log)
 		if cErr != nil {
 			log.Warn("kafka execution consumer unavailable at startup", "error", cErr)

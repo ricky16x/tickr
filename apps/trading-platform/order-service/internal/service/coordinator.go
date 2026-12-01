@@ -39,6 +39,7 @@ type OrderStore interface {
 	ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error
 	GetOrder(ctx context.Context, userID, orderID string) (domain.Order, []domain.OrderEvent, error)
 	ListOrders(ctx context.Context, f store.ListOrdersFilter) ([]domain.Order, int, error)
+	EnqueueOutboxEvent(ctx context.Context, topic, partKey, eventType, aggID, corrID, causID string, payload any) error
 }
 
 // Coordinator ties RiskEngine, OrderStore, LedgerService, and MatchingService together safely.
@@ -99,6 +100,18 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 
 	assess, err := c.risk.CheckOrder(ctx, in)
 	if err != nil {
+		if alertErr := c.store.EnqueueOutboxEvent(ctx, "trading.risk.alerts", in.UserID, "risk.order.rejected", in.UserID, in.CorrelationID, in.IdempotencyKey, map[string]any{
+			"user_id":     in.UserID,
+			"exchange_id": in.ExchangeID,
+			"symbol":      in.Symbol,
+			"side":        in.Side,
+			"order_type":  in.OrderType,
+			"quantity":    in.Quantity,
+			"reason":      err.Error(),
+			"severity":    "WARNING",
+		}); alertErr != nil && c.log != nil {
+			c.log.Warn("failed persisting risk alert outbox event", "user_id", in.UserID, "error", alertErr)
+		}
 		return failAndReturn(err)
 	}
 
@@ -244,7 +257,8 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 			}
 		}
 
-		if ord.Status == domain.StatusCancelled || ord.Status == domain.StatusExpired || ord.Status == domain.StatusRejected {
+		if ord.Status == domain.StatusCancelled || ord.Status == domain.StatusExpired || ord.Status == domain.StatusRejected ||
+			(ord.Status == domain.StatusFilled && ord.Side == domain.SideBuy) {
 			c.releaseUnusedAfterTerminal(context.Background(), ord, ord.Status == domain.StatusExpired)
 		}
 	}
@@ -379,9 +393,10 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 	)
 	if err != nil {
 		c.log.Warn("failed applying matching kafka event", "order_id", upd.OrderID, "status", upd.Status, "error", err)
-		return nil
+		return err
 	}
-	if updated.Status == domain.StatusCancelled || updated.Status == domain.StatusExpired {
+	if updated.Status == domain.StatusCancelled || updated.Status == domain.StatusExpired ||
+		(updated.Status == domain.StatusFilled && updated.Side == domain.SideBuy) {
 		c.releaseUnusedAfterTerminal(ctx, updated, updated.Status == domain.StatusExpired)
 	}
 	return nil

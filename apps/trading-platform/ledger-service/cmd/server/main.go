@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"os"
+	"sync"
+	"time"
 
 	"tickr/apps/trading-platform/ledger-service/internal/server"
 	"tickr/apps/trading-platform/ledger-service/internal/store"
 	"tickr/pkg/config"
 	"tickr/pkg/database"
 	"tickr/pkg/health"
+	"tickr/pkg/kafka"
 	"tickr/pkg/logger"
 	"tickr/pkg/metrics"
 	"tickr/pkg/tracing"
@@ -44,9 +47,10 @@ func run() int {
 	}
 
 	log := logger.New(cfg.ServiceName, cfg.LogLevel, os.Stdout)
-	ctx := context.Background()
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
 
-	shutdownTracer, err := tracing.Init(ctx, tracing.Options{
+	shutdownTracer, err := tracing.Init(rootCtx, tracing.Options{
 		ServiceName:  cfg.ServiceName,
 		Environment:  cfg.Environment,
 		Enabled:      cfg.OTelEnabled,
@@ -58,7 +62,7 @@ func run() int {
 	}
 	defer func() { _ = shutdownTracer(context.Background()) }()
 
-	pool, err := database.NewPostgresPool(ctx, database.PostgresConfig{
+	pool, err := database.NewPostgresPool(rootCtx, database.PostgresConfig{
 		DSN:             cfg.PostgresDSN,
 		MaxConns:        cfg.PostgresMaxConns,
 		MinConns:        cfg.PostgresMinConns,
@@ -80,11 +84,28 @@ func run() int {
 	mux.Handle("GET /metrics", reg.Handler())
 
 	st := store.NewPostgresLedgerStore(pool)
+	var bgWG sync.WaitGroup
+	if len(cfg.KafkaBrokers) > 0 {
+		p, pErr := kafka.NewProducer(kafka.ProducerConfig{
+			Brokers:  cfg.KafkaBrokers,
+			ClientID: serviceName,
+		})
+		if pErr != nil {
+			log.Warn("kafka producer unavailable; ledger_outbox will buffer until recovery", "error", pErr)
+		} else {
+			defer p.Close()
+			bgWG.Go(func() {
+				st.RunOutboxRelay(rootCtx, p, 100*time.Millisecond, log)
+			})
+		}
+	}
+
 	grpcSrv := grpc.NewServer()
 	ledgerv1.RegisterLedgerServiceServer(grpcSrv, server.NewGRPCServer(st))
 
+	exitCode := 0
 	if err := health.ServeHTTPAndGRPC(
-		ctx,
+		rootCtx,
 		cfg.HTTPAddr,
 		reg.HTTPMiddleware(mux),
 		cfg.GRPCAddr,
@@ -94,7 +115,9 @@ func run() int {
 		log,
 	); err != nil {
 		log.Error("ledger-service exited with error", "error", err)
-		return 1
+		exitCode = 1
 	}
-	return 0
+	rootCancel()
+	bgWG.Wait()
+	return exitCode
 }

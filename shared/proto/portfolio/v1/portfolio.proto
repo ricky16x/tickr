@@ -1,0 +1,151 @@
+syntax = "proto3";
+
+package tickr.portfolio.v1;
+
+import "common/v1/money.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "tickr/shared/gen/go/portfolio/v1;portfoliov1";
+
+// PortfolioService owns authoritative trading positions, P&L valuation, settlement state, and performance history.
+service PortfolioService {
+  rpc GetSummary(GetSummaryRequest) returns (GetSummaryResponse);
+  rpc ListPositions(ListPositionsRequest) returns (ListPositionsResponse);
+  rpc ListTrades(ListTradesRequest) returns (ListTradesResponse);
+  rpc GetPerformance(GetPerformanceRequest) returns (GetPerformanceResponse);
+  rpc TriggerSnapshot(TriggerSnapshotRequest) returns (TriggerSnapshotResponse);
+  rpc ReconcilePortfolio(ReconcilePortfolioRequest) returns (ReconcilePortfolioResponse);
+}
+
+message CurrencySummary {
+  string account_id = 1;
+  string currency = 2;
+  tickr.common.v1.Money cash_available = 3;
+  tickr.common.v1.Money cash_reserved = 4;
+  tickr.common.v1.Money cash_total = 5;
+  tickr.common.v1.Money holdings_market_value = 6;
+  tickr.common.v1.Money total_cost_basis = 7;
+  tickr.common.v1.Money realized_pnl = 8;
+  tickr.common.v1.Money unrealized_pnl = 9;
+  tickr.common.v1.Money total_equity = 10;
+}
+
+message GetSummaryRequest {
+  string user_id = 1;
+  string currency = 2;
+}
+
+message GetSummaryResponse {
+  string user_id = 1;
+  repeated CurrencySummary accounts = 2;
+  int32 open_positions_count = 3;
+  google.protobuf.Timestamp evaluated_at = 4;
+}
+
+message PositionEntry {
+  string account_id = 1;
+  string user_id = 2;
+  string instrument_id = 3;
+  string exchange_id = 4;
+  string symbol = 5;
+  string currency = 6;
+  int64 total_quantity = 7;
+  int64 reserved_quantity = 8;
+  int64 available_quantity = 9;
+  tickr.common.v1.Money avg_cost = 10;
+  tickr.common.v1.Money total_cost = 11;
+  tickr.common.v1.Money market_price = 12;
+  tickr.common.v1.Money market_value = 13;
+  tickr.common.v1.Money realized_pnl = 14;
+  tickr.common.v1.Money unrealized_pnl = 15;
+  google.protobuf.Timestamp updated_at = 16;
+}
+
+message ListPositionsRequest {
+  string user_id = 1;
+  string currency = 2;
+  bool include_zero = 3;
+}
+
+message ListPositionsResponse {
+  repeated PositionEntry positions = 1;
+}
+
+message TradeExecutionRecord {
+  string trade_id = 1;
+  string order_id = 2;
+  string user_id = 3;
+  string account_id = 4;
+  string instrument_id = 5;
+  string exchange_id = 6;
+  string symbol = 7;
+  string side = 8;
+  int64 quantity = 9;
+  tickr.common.v1.Money price = 10;
+  tickr.common.v1.Money notional = 11;
+  tickr.common.v1.Money realized_pnl = 12;
+  string counterparty_type = 13;
+  string liquidity_role = 14;
+  string settlement_status = 15;
+  string ledger_transaction_id = 16;
+  google.protobuf.Timestamp executed_at = 17;
+  google.protobuf.Timestamp settled_at = 18;
+}
+
+message ListTradesRequest {
+  string user_id = 1;
+  string instrument_id = 2;
+  int32 limit = 3;
+  int32 offset = 4;
+}
+
+message ListTradesResponse {
+  repeated TradeExecutionRecord trades = 1;
+  int32 total = 2;
+}
+
+message PortfolioSnapshotPoint {
+  string snapshot_id = 1;
+  string account_id = 2;
+  string currency = 3;
+  tickr.common.v1.Money cash_total = 4;
+  tickr.common.v1.Money holdings_market_value = 5;
+  tickr.common.v1.Money total_equity = 6;
+  tickr.common.v1.Money realized_pnl = 7;
+  tickr.common.v1.Money unrealized_pnl = 8;
+  google.protobuf.Timestamp captured_at = 9;
+}
+
+message GetPerformanceRequest {
+  string user_id = 1;
+  string currency = 2;
+  int32 limit = 3;
+}
+
+message GetPerformanceResponse {
+  repeated PortfolioSnapshotPoint snapshots = 1;
+}
+
+message TriggerSnapshotRequest {
+  string user_id = 1;
+}
+
+message TriggerSnapshotResponse {
+  int32 snapshots_created = 1;
+}
+
+message ReconcilePortfolioRequest {
+  string user_id = 1;
+  bool repair = 2;
+}
+
+message ReconcilePortfolioResponse {
+  string run_id = 1;
+  string status = 2;
+  int64 checked_trades = 3;
+  int64 checked_positions = 4;
+  int64 checked_orders = 5;
+  int64 discrepancy_count = 6;
+  int64 repaired_count = 7;
+  repeated string details = 8;
+}

@@ -69,6 +69,9 @@ func run() int {
 	marketDataHTTP := envOrDefault("MARKET_DATA_HTTP_URL", "http://127.0.0.1:8083")
 	userServiceHTTP := envOrDefault("USER_SERVICE_HTTP_URL", "http://127.0.0.1:8085")
 	orderServiceHTTP := envOrDefault("ORDER_SERVICE_HTTP_URL", "http://127.0.0.1:8087")
+	portfolioServiceHTTP := envOrDefault("PORTFOLIO_SERVICE_HTTP_URL", "http://127.0.0.1:8089")
+	notifServiceHTTP := envOrDefault("NOTIFICATION_SERVICE_HTTP_URL", "http://127.0.0.1:8090")
+	analyticsServiceHTTP := envOrDefault("ANALYTICS_SERVICE_HTTP_URL", "http://127.0.0.1:8091")
 	ledgerGRPC := envOrDefault("LEDGER_GRPC_ADDR", "localhost:9086")
 	matchingGRPC := envOrDefault("MATCHING_GRPC_ADDR", "localhost:9088")
 
@@ -106,29 +109,50 @@ func run() int {
 			Brokers:  cfg.KafkaBrokers,
 			GroupID:  "api-gateway-orders-v1",
 			ClientID: serviceName,
-			Topics:   []string{"trading.orders.accepted", "trading.orders.updated", "trading.orders.cancelled"},
-			Workers:  2,
+			Topics: []string{
+				"trading.orders.accepted",
+				"trading.orders.updated",
+				"trading.orders.cancelled",
+				"trading.positions.updated",
+				"trading.account.updated",
+				"trading.risk.alerts",
+				"trading.trades.executed",
+			},
+			Workers: 4,
 		}, log)
 		if kErr == nil {
 			relayWG.Go(func() {
 				_ = kc.Run(rootCtx, func(_ context.Context, topic, _ string, env events.Envelope) error {
 					var p struct {
 						UserID       string `json:"user_id"`
+						BuyerUserID  string `json:"buyer_user_id"`
+						SellerUserID string `json:"seller_user_id"`
 						InstrumentID string `json:"instrument_id"`
 					}
 					var data any
-					if err := json.Unmarshal(env.Payload, &p); err != nil || p.UserID == "" {
+					if err := json.Unmarshal(env.Payload, &p); err != nil {
 						return nil
 					}
 					_ = json.Unmarshal(env.Payload, &data)
-					hub.BroadcastToUser(p.UserID, ws.Event{
+					wsEv := ws.Event{
 						Type:         topic,
 						Version:      ws.ProtocolVersion,
 						EventID:      env.EventID,
 						InstrumentID: p.InstrumentID,
 						Timestamp:    env.EventTimestamp,
 						Data:         data,
-					})
+					}
+					sent := make(map[string]struct{}, 3)
+					for _, uid := range []string{p.UserID, p.BuyerUserID, p.SellerUserID} {
+						if uid == "" {
+							continue
+						}
+						if _, ok := sent[uid]; ok {
+							continue
+						}
+						sent[uid] = struct{}{}
+						hub.BroadcastToUser(uid, wsEv)
+					}
 					return nil
 				})
 			})
@@ -139,10 +163,13 @@ func run() int {
 	reg := metrics.NewRegistry(cfg.ServiceName)
 
 	handler := server.NewGatewayHandler(server.GatewayConfig{
-		MarketDataHTTPURL:   marketDataHTTP,
-		UserServiceHTTPURL:  userServiceHTTP,
-		OrderServiceHTTPURL: orderServiceHTTP,
-		LedgerClient:        ledgerv1.NewLedgerServiceClient(ledgerConn),
+		MarketDataHTTPURL:          marketDataHTTP,
+		UserServiceHTTPURL:         userServiceHTTP,
+		OrderServiceHTTPURL:        orderServiceHTTP,
+		PortfolioServiceHTTPURL:    portfolioServiceHTTP,
+		NotificationServiceHTTPURL: notifServiceHTTP,
+		AnalyticsServiceHTTPURL:    analyticsServiceHTTP,
+		LedgerClient:               ledgerv1.NewLedgerServiceClient(ledgerConn),
 		MatchingClient:      matchingv1.NewMatchingServiceClient(matchingConn),
 		Tokens:              tokens,
 		Hub:                 hub,

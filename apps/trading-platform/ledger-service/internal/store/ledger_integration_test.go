@@ -123,7 +123,23 @@ func TestLedgerDoubleEntryImmutabilityPartialSettlementAndConcurrency(t *testing
 		t.Fatalf("overspending or balance corruption detected: %+v", usdBal)
 	}
 
-	// 6. Full reconciliation check must report CLEAN with 0 discrepancies
+	// 6. Credit SELL trade proceeds idempotently and confirm double-entry reconciliation remains CLEAN
+	proceedsAmt, _ := money.New(2500, money.USD)
+	cred1, err := st.CreditTradeProceeds(ctx, "sell-credit-1-"+usdAcct, usdAcct, userID, "trade-sell-1", proceedsAmt, "corr-sell-1")
+	if err != nil || cred1.AvailableMinor != 3500 {
+		t.Fatalf("CreditTradeProceeds failed: %+v err=%v", cred1, err)
+	}
+	credReplay, err := st.CreditTradeProceeds(ctx, "sell-credit-1-"+usdAcct, usdAcct, userID, "trade-sell-1", proceedsAmt, "corr-sell-1")
+	if err != nil || credReplay.SettlementID != cred1.SettlementID || credReplay.AvailableMinor != 3500 {
+		t.Fatalf("CreditTradeProceeds replay mismatch: %+v err=%v", credReplay, err)
+	}
+
+	var outboxCount int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM ledger_outbox WHERE aggregate_id = $1 AND topic = 'trading.account.updated'`, usdAcct).Scan(&outboxCount); err != nil || outboxCount < 1 {
+		t.Fatalf("expected ledger_outbox account.updated rows for %s, count=%d err=%v", usdAcct, outboxCount, err)
+	}
+
+	// 7. Full reconciliation check must report CLEAN with 0 discrepancies
 	rep, err := st.Reconcile(ctx)
 	if err != nil {
 		t.Fatalf("Reconcile failed: %v", err)

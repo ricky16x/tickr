@@ -19,15 +19,16 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	LedgerService_CreateAccount_FullMethodName     = "/tickr.ledger.v1.LedgerService/CreateAccount"
-	LedgerService_ReserveFunds_FullMethodName      = "/tickr.ledger.v1.LedgerService/ReserveFunds"
-	LedgerService_ReleaseFunds_FullMethodName      = "/tickr.ledger.v1.LedgerService/ReleaseFunds"
-	LedgerService_ExpireReservation_FullMethodName = "/tickr.ledger.v1.LedgerService/ExpireReservation"
-	LedgerService_GetReservation_FullMethodName    = "/tickr.ledger.v1.LedgerService/GetReservation"
-	LedgerService_SettleTrade_FullMethodName       = "/tickr.ledger.v1.LedgerService/SettleTrade"
-	LedgerService_GetBalance_FullMethodName        = "/tickr.ledger.v1.LedgerService/GetBalance"
-	LedgerService_ListUserBalances_FullMethodName  = "/tickr.ledger.v1.LedgerService/ListUserBalances"
-	LedgerService_Reconcile_FullMethodName         = "/tickr.ledger.v1.LedgerService/Reconcile"
+	LedgerService_CreateAccount_FullMethodName       = "/tickr.ledger.v1.LedgerService/CreateAccount"
+	LedgerService_ReserveFunds_FullMethodName        = "/tickr.ledger.v1.LedgerService/ReserveFunds"
+	LedgerService_ReleaseFunds_FullMethodName        = "/tickr.ledger.v1.LedgerService/ReleaseFunds"
+	LedgerService_ExpireReservation_FullMethodName   = "/tickr.ledger.v1.LedgerService/ExpireReservation"
+	LedgerService_GetReservation_FullMethodName      = "/tickr.ledger.v1.LedgerService/GetReservation"
+	LedgerService_SettleTrade_FullMethodName         = "/tickr.ledger.v1.LedgerService/SettleTrade"
+	LedgerService_CreditTradeProceeds_FullMethodName = "/tickr.ledger.v1.LedgerService/CreditTradeProceeds"
+	LedgerService_GetBalance_FullMethodName          = "/tickr.ledger.v1.LedgerService/GetBalance"
+	LedgerService_ListUserBalances_FullMethodName    = "/tickr.ledger.v1.LedgerService/ListUserBalances"
+	LedgerService_Reconcile_FullMethodName           = "/tickr.ledger.v1.LedgerService/Reconcile"
 )
 
 // LedgerServiceClient is the client API for LedgerService service.
@@ -42,6 +43,7 @@ type LedgerServiceClient interface {
 	ExpireReservation(ctx context.Context, in *ExpireReservationRequest, opts ...grpc.CallOption) (*ExpireReservationResponse, error)
 	GetReservation(ctx context.Context, in *GetReservationRequest, opts ...grpc.CallOption) (*GetReservationResponse, error)
 	SettleTrade(ctx context.Context, in *SettleTradeRequest, opts ...grpc.CallOption) (*SettleTradeResponse, error)
+	CreditTradeProceeds(ctx context.Context, in *CreditTradeProceedsRequest, opts ...grpc.CallOption) (*CreditTradeProceedsResponse, error)
 	GetBalance(ctx context.Context, in *GetBalanceRequest, opts ...grpc.CallOption) (*GetBalanceResponse, error)
 	ListUserBalances(ctx context.Context, in *ListUserBalancesRequest, opts ...grpc.CallOption) (*ListUserBalancesResponse, error)
 	Reconcile(ctx context.Context, in *ReconcileRequest, opts ...grpc.CallOption) (*ReconcileResponse, error)
@@ -115,6 +117,16 @@ func (c *ledgerServiceClient) SettleTrade(ctx context.Context, in *SettleTradeRe
 	return out, nil
 }
 
+func (c *ledgerServiceClient) CreditTradeProceeds(ctx context.Context, in *CreditTradeProceedsRequest, opts ...grpc.CallOption) (*CreditTradeProceedsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CreditTradeProceedsResponse)
+	err := c.cc.Invoke(ctx, LedgerService_CreditTradeProceeds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *ledgerServiceClient) GetBalance(ctx context.Context, in *GetBalanceRequest, opts ...grpc.CallOption) (*GetBalanceResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetBalanceResponse)
@@ -157,6 +169,7 @@ type LedgerServiceServer interface {
 	ExpireReservation(context.Context, *ExpireReservationRequest) (*ExpireReservationResponse, error)
 	GetReservation(context.Context, *GetReservationRequest) (*GetReservationResponse, error)
 	SettleTrade(context.Context, *SettleTradeRequest) (*SettleTradeResponse, error)
+	CreditTradeProceeds(context.Context, *CreditTradeProceedsRequest) (*CreditTradeProceedsResponse, error)
 	GetBalance(context.Context, *GetBalanceRequest) (*GetBalanceResponse, error)
 	ListUserBalances(context.Context, *ListUserBalancesRequest) (*ListUserBalancesResponse, error)
 	Reconcile(context.Context, *ReconcileRequest) (*ReconcileResponse, error)
@@ -187,6 +200,9 @@ func (UnimplementedLedgerServiceServer) GetReservation(context.Context, *GetRese
 }
 func (UnimplementedLedgerServiceServer) SettleTrade(context.Context, *SettleTradeRequest) (*SettleTradeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SettleTrade not implemented")
+}
+func (UnimplementedLedgerServiceServer) CreditTradeProceeds(context.Context, *CreditTradeProceedsRequest) (*CreditTradeProceedsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreditTradeProceeds not implemented")
 }
 func (UnimplementedLedgerServiceServer) GetBalance(context.Context, *GetBalanceRequest) (*GetBalanceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBalance not implemented")
@@ -326,6 +342,24 @@ func _LedgerService_SettleTrade_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LedgerService_CreditTradeProceeds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreditTradeProceedsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServiceServer).CreditTradeProceeds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LedgerService_CreditTradeProceeds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServiceServer).CreditTradeProceeds(ctx, req.(*CreditTradeProceedsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _LedgerService_GetBalance_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetBalanceRequest)
 	if err := dec(in); err != nil {
@@ -410,6 +444,10 @@ var LedgerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SettleTrade",
 			Handler:    _LedgerService_SettleTrade_Handler,
+		},
+		{
+			MethodName: "CreditTradeProceeds",
+			Handler:    _LedgerService_CreditTradeProceeds_Handler,
 		},
 		{
 			MethodName: "GetBalance",

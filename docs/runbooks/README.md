@@ -14,6 +14,7 @@ make verify-infra
 make migrate
 ./scripts/verify-phase3-phase4.sh
 ./scripts/verify-phase5-phase6.sh
+./scripts/verify-phase7.sh
 ```
 
 ## Stop Infrastructure

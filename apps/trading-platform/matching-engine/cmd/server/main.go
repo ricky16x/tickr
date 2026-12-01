@@ -116,11 +116,15 @@ func run() int {
 		}
 
 		kc, cErr := kafka.NewConsumer(kafka.ConsumerConfig{
-			Brokers:  cfg.KafkaBrokers,
-			GroupID:  "matching-engine-v1",
-			ClientID: serviceName,
-			Topics:   transport.MarketTopics,
-			Workers:  4,
+			Brokers:            cfg.KafkaBrokers,
+			GroupID:            "matching-engine-v1",
+			ClientID:           serviceName,
+			Topics:             transport.MarketTopics,
+			Workers:            4,
+			MaxRetries:         3,
+			RetryBackoff:       100 * time.Millisecond,
+			DeadLetterTopic:    "system.deadletter.events",
+			DeadLetterProducer: producer,
 		}, log)
 		if cErr != nil {
 			log.Warn("kafka consumer unavailable at startup", "error", cErr)

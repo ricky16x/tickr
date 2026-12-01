@@ -15,6 +15,7 @@ service LedgerService {
   rpc ExpireReservation(ExpireReservationRequest) returns (ExpireReservationResponse);
   rpc GetReservation(GetReservationRequest) returns (GetReservationResponse);
   rpc SettleTrade(SettleTradeRequest) returns (SettleTradeResponse);
+  rpc CreditTradeProceeds(CreditTradeProceedsRequest) returns (CreditTradeProceedsResponse);
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
   rpc ListUserBalances(ListUserBalancesRequest) returns (ListUserBalancesResponse);
   rpc Reconcile(ReconcileRequest) returns (ReconcileResponse);
@@ -139,4 +140,20 @@ message ReconcileResponse {
   int64 checked_transactions = 3;
   int64 checked_accounts = 4;
   int64 discrepancy_count = 5;
+}
+
+message CreditTradeProceedsRequest {
+  string idempotency_key = 1;
+  string trading_account_id = 2;
+  string owner_user_id = 3;
+  string reference_id = 4;
+  tickr.common.v1.Money proceeds = 5;
+  string correlation_id = 6;
+}
+
+message CreditTradeProceedsResponse {
+  string settlement_id = 1;
+  string ledger_transaction_id = 2;
+  google.protobuf.Timestamp settled_at = 3;
+  tickr.common.v1.Money available_balance = 4;
 }

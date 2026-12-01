@@ -15,13 +15,33 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" ON)
 option(TICKR_BUILD_TESTS "Build analytics GoogleTest suite" ON)
 
+find_package(OpenSSL REQUIRED)
+find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
+
 add_library(tickr_analytics_core STATIC
   src/analytics/engine_info.cpp
+  src/analytics/analytics_service.cpp
+  src/indicators/technical_indicators.cpp
+  src/risk/risk_metrics.cpp
+  src/backtesting/backtest_engine.cpp
+  src/persistence/bson.cpp
+  src/persistence/mongo_client.cpp
+  src/market/market_data_client.cpp
+  src/transport/http_server.cpp
 )
 
 target_include_directories(tickr_analytics_core
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(tickr_analytics_core
+  PUBLIC
+    OpenSSL::Crypto
+    PkgConfig::JSONCPP
+    Threads::Threads
 )
 
 target_compile_features(tickr_analytics_core PUBLIC cxx_std_20)
@@ -60,6 +80,10 @@ if(TICKR_BUILD_TESTS)
 
   add_executable(analytics_tests
     tests/engine_info_test.cpp
+    tests/indicators_risk_test.cpp
+    tests/backtesting_test.cpp
+    tests/mongo_bson_test.cpp
+    tests/analytics_service_http_test.cpp
   )
   target_link_libraries(analytics_tests
     PRIVATE

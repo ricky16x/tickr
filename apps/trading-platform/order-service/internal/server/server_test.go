@@ -86,6 +86,10 @@ func (m *memOrderStore) CreateAcceptedOrderWithOutbox(_ context.Context, ord dom
 	return nil
 }
 
+func (m *memOrderStore) EnqueueOutboxEvent(_ context.Context, _, _, _, _, _, _ string, _ any) error {
+	return nil
+}
+
 func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStatus string, filledQty, remainingQty, avgPx, addNotional int64, reason, actor string) (domain.Order, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -727,3 +727,10 @@ func insertOutboxTx(ctx context.Context, tx pgx.Tx, topic, partKey, eventType, a
 	)
 	return err
 }
+
+// EnqueueOutboxEvent persists a standalone domain/alert outbox event into order_outbox.
+func (s *PostgresOrderStore) EnqueueOutboxEvent(ctx context.Context, topic, partKey, eventType, aggID, corrID, causID string, payload any) error {
+	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		return insertOutboxTx(ctx, tx, topic, partKey, eventType, aggID, corrID, causID, payload)
+	})
+}

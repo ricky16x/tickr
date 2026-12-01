@@ -126,6 +126,31 @@ func (s *GRPCServer) SettleTrade(ctx context.Context, req *ledgerv1.SettleTradeR
 	}, nil
 }
 
+func (s *GRPCServer) CreditTradeProceeds(ctx context.Context, req *ledgerv1.CreditTradeProceedsRequest) (*ledgerv1.CreditTradeProceedsResponse, error) {
+	amt, err := money.New(req.GetProceeds().GetMinorUnits(), money.Currency(req.GetProceeds().GetCurrency()))
+	if err != nil {
+		return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeInvalidArgument, err.Error()))
+	}
+	res, err := s.store.CreditTradeProceeds(
+		ctx,
+		req.GetIdempotencyKey(),
+		req.GetTradingAccountId(),
+		req.GetOwnerUserId(),
+		req.GetReferenceId(),
+		amt,
+		req.GetCorrelationId(),
+	)
+	if err != nil {
+		return nil, apperrors.ToGRPCError(err)
+	}
+	return &ledgerv1.CreditTradeProceedsResponse{
+		SettlementId:        res.SettlementID,
+		LedgerTransactionId: res.LedgerTransactionID,
+		SettledAt:           timestamppb.New(res.SettledAt),
+		AvailableBalance:    &commonv1.Money{Currency: string(res.Currency), MinorUnits: res.AvailableMinor, Scale: 2},
+	}, nil
+}
+
 func (s *GRPCServer) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest) (*ledgerv1.GetBalanceResponse, error) {
 	bal, err := s.store.GetBalance(ctx, req.GetAccountId(), req.GetOwnerUserId(), money.Currency(req.GetCurrency()))
 	if err != nil {

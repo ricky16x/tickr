@@ -24,15 +24,18 @@ import (
 
 // GatewayConfig wires downstream upstreams and auth configuration for api-gateway.
 type GatewayConfig struct {
-	MarketDataHTTPURL   string
-	UserServiceHTTPURL  string
-	OrderServiceHTTPURL string
-	LedgerClient        ledgerv1.LedgerServiceClient
-	MatchingClient      matchingv1.MatchingServiceClient
-	Tokens              *pkgauth.TokenManager
-	Hub                 *ws.Hub
-	Probe               *health.Probe
-	Metrics             *metrics.Registry
+	MarketDataHTTPURL          string
+	UserServiceHTTPURL         string
+	OrderServiceHTTPURL        string
+	PortfolioServiceHTTPURL    string
+	NotificationServiceHTTPURL string
+	AnalyticsServiceHTTPURL    string
+	LedgerClient               ledgerv1.LedgerServiceClient
+	MatchingClient             matchingv1.MatchingServiceClient
+	Tokens                     *pkgauth.TokenManager
+	Hub                        *ws.Hub
+	Probe                      *health.Probe
+	Metrics                    *metrics.Registry
 }
 
 type accountBalanceDTO struct {
@@ -98,41 +101,47 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 		}
 	}
 
-	var orderProxy *httputil.ReverseProxy
+	var orderProxy, portfolioProxy, notifProxy, analyticsProxy *httputil.ReverseProxy
 	if cfg.OrderServiceHTTPURL != "" {
 		if target, err := url.Parse(cfg.OrderServiceHTTPURL); err == nil {
 			orderProxy = sanitizeReverseProxy(target)
 		}
 	}
-
-	orderHandler := requireJWT(cfg.Tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
-		if orderProxy == nil {
-			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "order service unavailable")
-			return
+	if cfg.PortfolioServiceHTTPURL != "" {
+		if target, err := url.Parse(cfg.PortfolioServiceHTTPURL); err == nil {
+			portfolioProxy = sanitizeReverseProxy(target)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), verifiedUserIDCtxKey{}, claims.UserID))
-		orderProxy.ServeHTTP(w, r)
-	})
+	}
+	if cfg.NotificationServiceHTTPURL != "" {
+		if target, err := url.Parse(cfg.NotificationServiceHTTPURL); err == nil {
+			notifProxy = sanitizeReverseProxy(target)
+		}
+	}
+	if cfg.AnalyticsServiceHTTPURL != "" {
+		if target, err := url.Parse(cfg.AnalyticsServiceHTTPURL); err == nil {
+			analyticsProxy = sanitizeReverseProxy(target)
+		}
+	}
+
+	orderHandler := verifiedProxyHandler(cfg.Tokens, orderProxy, "order service unavailable")
 	mux.HandleFunc("/api/v1/orders", orderHandler)
 	mux.HandleFunc("/api/v1/orders/", orderHandler)
 
-	mux.HandleFunc("GET /ws/v1/orders", func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Hub == nil {
-			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "websocket hub unavailable")
-			return
-		}
-		tok, hasTok := extractOptionalWSToken(r)
-		if !hasTok || cfg.Tokens == nil {
-			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
-			return
-		}
-		claims, err := cfg.Tokens.VerifyAccessToken(tok)
-		if err != nil {
-			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
-			return
-		}
-		cfg.Hub.ServeWS(w, r, claims.UserID)
-	})
+	portfolioHandler := verifiedProxyHandler(cfg.Tokens, portfolioProxy, "portfolio service unavailable")
+	mux.HandleFunc("/api/v1/portfolio", portfolioHandler)
+	mux.HandleFunc("/api/v1/portfolio/", portfolioHandler)
+
+	notifHandler := verifiedProxyHandler(cfg.Tokens, notifProxy, "notification service unavailable")
+	mux.HandleFunc("/api/v1/notifications", notifHandler)
+	mux.HandleFunc("/api/v1/notifications/", notifHandler)
+
+	analyticsHandler := verifiedProxyHandler(cfg.Tokens, analyticsProxy, "analytics service unavailable")
+	mux.HandleFunc("/api/v1/analytics", analyticsHandler)
+	mux.HandleFunc("/api/v1/analytics/", analyticsHandler)
+
+	privateWSHandler := requireAuthenticatedWS(cfg.Tokens, cfg.Hub)
+	mux.HandleFunc("GET /ws/v1/orders", privateWSHandler)
+	mux.HandleFunc("GET /ws/v1/portfolio", privateWSHandler)
 
 	mux.HandleFunc("GET /api/v1/matching/book/{exchange}/{symbol}", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.MatchingClient == nil {
@@ -250,6 +259,37 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 	}))
 
 	return withGatewayHeaders(mux)
+}
+
+func verifiedProxyHandler(tokens *pkgauth.TokenManager, proxy *httputil.ReverseProxy, unavailMsg string) http.HandlerFunc {
+	return requireJWT(tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
+		if proxy == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", unavailMsg)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), verifiedUserIDCtxKey{}, claims.UserID))
+		proxy.ServeHTTP(w, r)
+	})
+}
+
+func requireAuthenticatedWS(tokens *pkgauth.TokenManager, hub *ws.Hub) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if hub == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "websocket hub unavailable")
+			return
+		}
+		tok, hasTok := extractOptionalWSToken(r)
+		if !hasTok || tokens == nil {
+			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+			return
+		}
+		claims, err := tokens.VerifyAccessToken(tok)
+		if err != nil {
+			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
+			return
+		}
+		hub.ServeWS(w, r, claims.UserID)
+	}
 }
 
 func requireJWT(tokens *pkgauth.TokenManager, next func(http.ResponseWriter, *http.Request, *pkgauth.TokenClaims)) http.HandlerFunc {

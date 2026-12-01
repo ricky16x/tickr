@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"tickr/apps/trading-platform/ledger-service/internal/domain"
 	"tickr/pkg/database"
 	apperrors "tickr/pkg/errors"
+	"tickr/pkg/events"
+	"tickr/pkg/kafka"
 	"tickr/pkg/money"
 )
 
@@ -52,6 +55,15 @@ type SettlementResult struct {
 	SettledAt              time.Time
 	RemainingReservedMinor int64
 	Currency               money.Currency
+}
+
+// CreditProceedsResult captures the outcome of crediting SELL trade proceeds to available funds.
+type CreditProceedsResult struct {
+	SettlementID        string
+	LedgerTransactionID string
+	SettledAt           time.Time
+	AvailableMinor      int64
+	Currency            money.Currency
 }
 
 // ReconciliationReport summarizes consistency verification across the ledger.
@@ -441,9 +453,12 @@ func (s *PostgresLedgerStore) SettleTrade(
 		settlementID := uuid.NewString()
 		settledAt := time.Now().UTC()
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO settlement_records (id, idempotency_key, reservation_id, ledger_transaction_id, reference_id, amount_minor, currency, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			settlementID, idempotencyKey, res.ID, txID, referenceID, settlement.MinorUnits, string(res.Currency), settledAt,
+			INSERT INTO settlement_records (
+				id, idempotency_key, reservation_id, trading_account_id, settlement_type,
+				ledger_transaction_id, reference_id, amount_minor, currency, created_at
+			)
+			VALUES ($1, $2, $3, $4, 'RESERVATION_DEBIT', $5, $6, $7, $8, $9)`,
+			settlementID, idempotencyKey, res.ID, res.TradingAccountID, txID, referenceID, settlement.MinorUnits, string(res.Currency), settledAt,
 		); err != nil {
 			return err
 		}
@@ -454,6 +469,112 @@ func (s *PostgresLedgerStore) SettleTrade(
 			SettledAt:              settledAt,
 			RemainingReservedMinor: newRemaining,
 			Currency:               res.Currency,
+		}
+		return nil
+	})
+	return out, err
+}
+
+// CreditTradeProceeds idempotently credits cash proceeds from a SELL trade execution
+// into the seller's USER_AVAILABLE balance using balanced double-entry accounting against SYSTEM:SETTLEMENT.
+func (s *PostgresLedgerStore) CreditTradeProceeds(
+	ctx context.Context,
+	idempotencyKey, tradingAccountID, ownerUserID, referenceID string,
+	proceeds money.Money,
+	correlationID string,
+) (CreditProceedsResult, error) {
+	if strings.TrimSpace(idempotencyKey) == "" || strings.TrimSpace(tradingAccountID) == "" || proceeds.MinorUnits <= 0 {
+		return CreditProceedsResult{}, apperrors.New(apperrors.CodeInvalidArgument, "idempotency_key, trading_account_id, and positive proceeds are required")
+	}
+
+	var out CreditProceedsResult
+	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var existingID, existingTxID string
+		var existingAt time.Time
+		err := tx.QueryRow(ctx, `
+			SELECT id, ledger_transaction_id, created_at
+			FROM settlement_records
+			WHERE idempotency_key = $1`, idempotencyKey).Scan(&existingID, &existingTxID, &existingAt)
+		if err == nil {
+			var availMinor int64
+			_ = tx.QueryRow(ctx, `SELECT balance_minor FROM ledger_accounts WHERE id = $1`, availAccountID(tradingAccountID)).Scan(&availMinor)
+			out = CreditProceedsResult{
+				SettlementID:        existingID,
+				LedgerTransactionID: existingTxID,
+				SettledAt:           existingAt,
+				AvailableMinor:      availMinor,
+				Currency:            proceeds.Currency,
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		var acctOwner, acctCur, acctStatus string
+		if err := tx.QueryRow(ctx, `
+			SELECT owner_user_id, currency, status
+			FROM ledger_accounts
+			WHERE id = $1
+			FOR UPDATE`, availAccountID(tradingAccountID)).Scan(&acctOwner, &acctCur, &acctStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apperrors.New(apperrors.CodeNotFound, "ledger account not found")
+			}
+			return err
+		}
+		if ownerUserID != "" && acctOwner != ownerUserID {
+			return apperrors.New(apperrors.CodeForbidden, "account ownership mismatch")
+		}
+		if money.Currency(acctCur) != proceeds.Currency {
+			return apperrors.New(apperrors.CodeInvalidArgument, "proceeds currency mismatch")
+		}
+		if acctStatus != "ACTIVE" {
+			return apperrors.New(apperrors.CodeConflict, "ledger account is not active")
+		}
+
+		entries := []domain.EntrySpec{
+			{LedgerAccountID: systemSettlementID(proceeds.Currency), EntryType: domain.EntryDebit, AmountMinor: proceeds.MinorUnits, Currency: proceeds.Currency},
+			{LedgerAccountID: availAccountID(tradingAccountID), EntryType: domain.EntryCredit, AmountMinor: proceeds.MinorUnits, Currency: proceeds.Currency},
+		}
+		txID, _, err := s.postBalancedTx(ctx, tx, postTxInput{
+			IdempotencyKey:   "proceeds-tx:" + idempotencyKey,
+			TransactionType:  domain.TxSettlement,
+			ReferenceID:      referenceID,
+			TradingAccountID: tradingAccountID,
+			CorrelationID:    correlationID,
+			ActorID:          "ledger-service",
+			Currency:         proceeds.Currency,
+			Description:      "Credit SELL trade proceeds " + referenceID,
+			Entries:          entries,
+		})
+		if err != nil {
+			return err
+		}
+
+		settlementID := uuid.NewString()
+		settledAt := time.Now().UTC()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO settlement_records (
+				id, idempotency_key, reservation_id, trading_account_id, settlement_type,
+				ledger_transaction_id, reference_id, amount_minor, currency, created_at
+			)
+			VALUES ($1, $2, NULL, $3, 'PROCEEDS_CREDIT', $4, $5, $6, $7, $8)`,
+			settlementID, idempotencyKey, tradingAccountID, txID, referenceID, proceeds.MinorUnits, string(proceeds.Currency), settledAt,
+		); err != nil {
+			return err
+		}
+
+		var availMinor int64
+		if err := tx.QueryRow(ctx, `SELECT balance_minor FROM ledger_accounts WHERE id = $1`, availAccountID(tradingAccountID)).Scan(&availMinor); err != nil {
+			return err
+		}
+
+		out = CreditProceedsResult{
+			SettlementID:        settlementID,
+			LedgerTransactionID: txID,
+			SettledAt:           settledAt,
+			AvailableMinor:      availMinor,
+			Currency:            proceeds.Currency,
 		}
 		return nil
 	})
@@ -895,7 +1016,162 @@ func (s *PostgresLedgerStore) postBalancedTx(ctx context.Context, tx pgx.Tx, in 
 		return "", false, fmt.Errorf("insert ledger_audit: %w", err)
 	}
 
+	if in.TradingAccountID != "" && in.TradingAccountID != "SYSTEM" {
+		var ownerID string
+		var availBal, resBal int64
+		_ = tx.QueryRow(ctx, `SELECT owner_user_id, balance_minor FROM ledger_accounts WHERE id = $1`, availAccountID(in.TradingAccountID)).Scan(&ownerID, &availBal)
+		_ = tx.QueryRow(ctx, `SELECT balance_minor FROM ledger_accounts WHERE id = $1`, reservedAccountID(in.TradingAccountID)).Scan(&resBal)
+
+		if ownerID != "" {
+			if err := s.insertLedgerOutboxTx(ctx, tx, "trading.account.updated", ownerID, "account.updated", in.TradingAccountID, in.CorrelationID, txID, map[string]any{
+				"user_id":            ownerID,
+				"trading_account_id": in.TradingAccountID,
+				"currency":           string(in.Currency),
+				"available_minor":    availBal,
+				"reserved_minor":     resBal,
+				"total_minor":        availBal + resBal,
+				"available":          (money.Money{MinorUnits: availBal, Currency: in.Currency}).DecimalString(),
+				"reserved":           (money.Money{MinorUnits: resBal, Currency: in.Currency}).DecimalString(),
+				"total":              (money.Money{MinorUnits: availBal + resBal, Currency: in.Currency}).DecimalString(),
+				"transaction_id":     txID,
+				"transaction_type":   in.TransactionType,
+				"reference_id":       in.ReferenceID,
+			}); err != nil {
+				return "", false, err
+			}
+			if err := s.insertLedgerOutboxTx(ctx, tx, "system.audit.events", in.TradingAccountID, "ledger.transaction.posted", txID, in.CorrelationID, in.ReferenceID, map[string]any{
+				"service":            "ledger-service",
+				"user_id":            ownerID,
+				"trading_account_id": in.TradingAccountID,
+				"transaction_id":     txID,
+				"transaction_type":   in.TransactionType,
+				"amount_minor":       totalAmount,
+				"currency":           string(in.Currency),
+				"reference_id":       in.ReferenceID,
+				"description":        in.Description,
+			}); err != nil {
+				return "", false, err
+			}
+		}
+	}
+
 	return txID, false, nil
+}
+
+func (s *PostgresLedgerStore) insertLedgerOutboxTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	topic, partKey, eventType, aggID, corrID, causID string,
+	payload any,
+) error {
+	env, err := events.NewEnvelope(eventType, "v1", aggID, corrID, causID, "ledger-service", payload)
+	if err != nil {
+		return fmt.Errorf("build ledger outbox envelope: %w", err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return fmt.Errorf("marshal ledger outbox envelope: %w", err)
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO ledger_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW())`,
+		uuid.NewString(), env.EventID, topic, partKey, eventType, aggID, raw,
+	)
+	if err != nil {
+		return fmt.Errorf("insert ledger_outbox: %w", err)
+	}
+	return nil
+}
+
+// PublishPendingOutbox publishes up to batchSize pending ledger_outbox events to Kafka.
+func (s *PostgresLedgerStore) PublishPendingOutbox(ctx context.Context, producer *kafka.Producer, batchSize int) (int, error) {
+	if producer == nil {
+		return 0, nil
+	}
+	if batchSize <= 0 {
+		batchSize = 50
+	}
+	type outboxRow struct {
+		id         string
+		topic      string
+		partKey    string
+		payload    []byte
+		retryCount int
+	}
+	var batch []outboxRow
+	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, topic, partition_key, payload, retry_count
+			FROM ledger_outbox
+			WHERE status = 'PENDING' AND next_attempt_at <= NOW()
+			ORDER BY created_at ASC
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED`, batchSize)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r outboxRow
+			if err := rows.Scan(&r.id, &r.topic, &r.partKey, &r.payload, &r.retryCount); err != nil {
+				return err
+			}
+			batch = append(batch, r)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	published := 0
+	for _, r := range batch {
+		var env events.Envelope
+		if err := json.Unmarshal(r.payload, &env); err != nil {
+			_, _ = s.pool.Exec(ctx, `UPDATE ledger_outbox SET status = 'FAILED', last_error = $2 WHERE id = $1`, r.id, err.Error())
+			continue
+		}
+		if err := producer.Publish(ctx, r.topic, r.partKey, env); err != nil {
+			backoffSec := min(1<<(min(r.retryCount, 5)), 30)
+			_, _ = s.pool.Exec(ctx, `
+				UPDATE ledger_outbox
+				SET retry_count = retry_count + 1,
+				    last_error = $2,
+				    next_attempt_at = NOW() + ($3 * INTERVAL '1 second')
+				WHERE id = $1`, r.id, err.Error(), backoffSec)
+			continue
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE ledger_outbox SET status = 'PUBLISHED', published_at = NOW(), last_error = '' WHERE id = $1`, r.id); err == nil {
+			published++
+		}
+	}
+	return published, nil
+}
+
+// RunOutboxRelay polls ledger_outbox periodically until ctx is cancelled.
+func (s *PostgresLedgerStore) RunOutboxRelay(ctx context.Context, producer *kafka.Producer, interval time.Duration, log *slog.Logger) {
+	if producer == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := s.PublishPendingOutbox(ctx, producer, 50); err != nil && ctx.Err() == nil {
+				log.Warn("ledger outbox relay error", "error", err)
+			}
+		}
+	}
 }
 
 // lockAccounts acquires row-level FOR UPDATE locks in sorted ID order to prevent deadlocks.

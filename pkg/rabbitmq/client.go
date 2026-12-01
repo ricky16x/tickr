@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -12,11 +13,23 @@ import (
 	"tickr/pkg/events"
 )
 
+// DeadLetterCallback is invoked right before a failing message is rejected to the DLX.
+type DeadLetterCallback func(ctx context.Context, queue string, raw []byte, cause error)
+
 // Config configures RabbitMQ connections and worker concurrency.
 type Config struct {
 	URL            string
 	Prefetch       int
 	ConfirmTimeout time.Duration
+	RetryAttempts  int
+	RetryBackoff   time.Duration
+	OnDeadLetter   DeadLetterCallback
+}
+
+// PublishOptions configures per-message TTL and headers.
+type PublishOptions struct {
+	Expiration time.Duration
+	Headers    map[string]any
 }
 
 // Publisher publishes persistent event envelopes with publisher confirms enabled.
@@ -62,21 +75,34 @@ func NewPublisher(cfg Config) (*Publisher, error) {
 
 // Publish sends a persistent JSON envelope and waits for broker confirmation.
 func (p *Publisher) Publish(ctx context.Context, exchange, routingKey string, env events.Envelope) error {
+	return p.PublishWithOptions(ctx, exchange, routingKey, env, PublishOptions{})
+}
+
+// PublishWithOptions sends a persistent JSON envelope with optional TTL and headers, awaiting broker confirmation.
+func (p *Publisher) PublishWithOptions(ctx context.Context, exchange, routingKey string, env events.Envelope, opts PublishOptions) error {
 	raw, err := env.Marshal()
 	if err != nil {
 		return fmt.Errorf("marshal envelope: %w", err)
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if err := p.ch.PublishWithContext(ctx, exchange, routingKey, false, false, amqp.Publishing{
+	pub := amqp.Publishing{
 		ContentType:  "application/json",
 		DeliveryMode: amqp.Persistent,
 		MessageId:    env.EventID,
 		Timestamp:    env.EventTimestamp,
 		Body:         raw,
-	}); err != nil {
+	}
+	if opts.Expiration > 0 {
+		pub.Expiration = strconv.FormatInt(opts.Expiration.Milliseconds(), 10)
+	}
+	if len(opts.Headers) > 0 {
+		pub.Headers = amqp.Table(opts.Headers)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ch.PublishWithContext(ctx, exchange, routingKey, false, false, pub); err != nil {
 		return fmt.Errorf("publish rabbitmq message: %w", err)
 	}
 
@@ -119,11 +145,14 @@ type DeliveryHandler func(ctx context.Context, env events.Envelope) error
 
 // WorkerPool consumes a durable queue with manual acknowledgements and bounded worker concurrency.
 type WorkerPool struct {
-	conn     *amqp.Connection
-	ch       *amqp.Channel
-	queue    string
-	workers  int
-	log      *slog.Logger
+	conn          *amqp.Connection
+	ch            *amqp.Channel
+	queue         string
+	workers       int
+	retryAttempts int
+	retryBackoff  time.Duration
+	onDeadLetter  DeadLetterCallback
+	log           *slog.Logger
 }
 
 // NewWorkerPool connects to RabbitMQ and configures QoS prefetch on the target queue.
@@ -140,6 +169,14 @@ func NewWorkerPool(cfg Config, queue string, workers int, log *slog.Logger) (*Wo
 	}
 	if workers <= 0 {
 		workers = 4
+	}
+	retryAttempts := cfg.RetryAttempts
+	if retryAttempts <= 0 {
+		retryAttempts = 1
+	}
+	retryBackoff := cfg.RetryBackoff
+	if retryBackoff <= 0 {
+		retryBackoff = 100 * time.Millisecond
 	}
 	if log == nil {
 		log = slog.Default()
@@ -161,11 +198,14 @@ func NewWorkerPool(cfg Config, queue string, workers int, log *slog.Logger) (*Wo
 	}
 
 	return &WorkerPool{
-		conn:    conn,
-		ch:      ch,
-		queue:   queue,
-		workers: workers,
-		log:     log,
+		conn:          conn,
+		ch:            ch,
+		queue:         queue,
+		workers:       workers,
+		retryAttempts: retryAttempts,
+		retryBackoff:  retryBackoff,
+		onDeadLetter:  cfg.OnDeadLetter,
+		log:           log,
 	}, nil
 }
 
@@ -221,15 +261,112 @@ func (w *WorkerPool) handleDelivery(ctx context.Context, d amqp.Delivery, handle
 	env, err := events.UnmarshalEnvelope(d.Body)
 	if err != nil {
 		w.log.Error("invalid rabbitmq envelope; routing to dlx", "queue", w.queue, "error", err)
+		if w.onDeadLetter != nil {
+			w.onDeadLetter(ctx, w.queue, d.Body, err)
+		}
 		_ = d.Nack(false, false)
 		return
 	}
-	if err := handler(ctx, env); err != nil {
-		w.log.Error("rabbitmq worker failed; routing to dlx", "queue", w.queue, "event_id", env.EventID, "error", err)
+	if err := executeWithRetry(ctx, w.retryAttempts, w.retryBackoff, func() error {
+		return handler(ctx, env)
+	}); err != nil {
+		if ctx.Err() != nil {
+			// Graceful shutdown interrupted processing: requeue so work is not prematurely dead-lettered.
+			_ = d.Nack(false, true)
+			return
+		}
+		w.log.Error("rabbitmq worker failed after retries; routing to dlx",
+			"queue", w.queue,
+			"event_id", env.EventID,
+			"attempts", w.retryAttempts,
+			"error", err,
+		)
+		if w.onDeadLetter != nil {
+			w.onDeadLetter(ctx, w.queue, d.Body, err)
+		}
 		_ = d.Nack(false, false)
 		return
 	}
 	if err := d.Ack(false); err != nil {
 		w.log.Warn("rabbitmq ack failed", "queue", w.queue, "event_id", env.EventID, "error", err)
 	}
+}
+
+func executeWithRetry(ctx context.Context, maxAttempts int, baseBackoff time.Duration, fn func() error) error {
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := fn(); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt == maxAttempts-1 {
+			break
+		}
+		backoff := min(baseBackoff<<min(attempt, 5), 2*time.Second)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return lastErr
+}
+
+// RedriveQueue safely moves up to maxMessages from a DLQ back onto a target exchange/routing key
+// using publisher confirms before acknowledging each DLQ entry.
+func RedriveQueue(ctx context.Context, cfg Config, dlqQueue, targetExchange, routingKey string, maxMessages int) (int, error) {
+	if cfg.URL == "" || dlqQueue == "" || targetExchange == "" || routingKey == "" {
+		return 0, fmt.Errorf("rabbitmq URL, dlqQueue, targetExchange, and routingKey are required")
+	}
+	if maxMessages <= 0 {
+		maxMessages = 100
+	}
+	pub, err := NewPublisher(cfg)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pub.Close() }()
+
+	ch, err := pub.conn.Channel()
+	if err != nil {
+		return 0, fmt.Errorf("open redrive consumer channel: %w", err)
+	}
+	defer func() { _ = ch.Close() }()
+
+	moved := 0
+	for moved < maxMessages {
+		if err := ctx.Err(); err != nil {
+			return moved, err
+		}
+		msg, ok, err := ch.Get(dlqQueue, false)
+		if err != nil {
+			return moved, fmt.Errorf("get from dlq %s: %w", dlqQueue, err)
+		}
+		if !ok {
+			break
+		}
+		env, uErr := events.UnmarshalEnvelope(msg.Body)
+		if uErr != nil {
+			_ = msg.Nack(false, false)
+			continue
+		}
+		if err := pub.Publish(ctx, targetExchange, routingKey, env); err != nil {
+			_ = msg.Nack(false, true)
+			return moved, fmt.Errorf("republish dlq event %s: %w", env.EventID, err)
+		}
+		if err := msg.Ack(false); err != nil {
+			return moved, fmt.Errorf("ack dlq event %s: %w", env.EventID, err)
+		}
+		moved++
+	}
+	return moved, nil
 }

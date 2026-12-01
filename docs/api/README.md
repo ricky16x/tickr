@@ -21,6 +21,33 @@
 - `POST /api/v1/orders`, `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `DELETE /api/v1/orders/{id}` — Authenticated proxy to `order-service` injecting verified `X-Verified-User-ID` strictly from JWT `sub` while stripping untrusted client identity headers.
 - `GET /api/v1/matching/book/{exchange}/{symbol}` — Public combined user + synthetic order-book depth snapshot via `MatchingService/GetBookSnapshot`.
 - `GET /ws/v1/orders` — Authenticated user-isolated WebSocket stream delivering real-time `trading.orders.accepted`, `trading.orders.updated`, and `trading.orders.cancelled` events.
+- `GET /api/v1/portfolio/*` & `GET /api/v1/notifications` — Authenticated proxies injecting `X-Verified-User-ID` strictly from JWT `sub` to `portfolio-service` and `notification-service`.
+- `/api/v1/analytics/*` — Authenticated proxy injecting `X-Verified-User-ID` strictly from JWT `sub` to `analytics-service` (`:8091`).
+- `GET /ws/v1/portfolio` — Authenticated user-isolated WebSocket stream delivering real-time `trading.positions.updated`, `trading.account.updated`, `trading.risk.alerts`, and user-scoped `trading.trades.executed` events.
+
+## Analytics & Backtesting Service (`analytics-service`, HTTP `:8091`)
+
+- `POST /api/v1/analytics/indicators` — Computes `SMA`, `EMA`, `RSI`, `MACD`, and Bollinger Bands on supplied `prices`/`candles` or candles fetched from `market-data-api` (`symbol`, `interval`, `limit`).
+- `POST /api/v1/analytics/risk` — Computes total/annualized return, annualized volatility, Sharpe ratio, Sortino ratio, max drawdown, historical VaR, optional benchmark correlation, and volume/VWAP statistics.
+- `POST /api/v1/analytics/regime` — Classifies market regime (`BULL`/`BEAR`/`CRASH`/`HIGH_VOLATILITY`/`NORMAL`) and trend slope.
+- `POST /api/v1/analytics/strategies` & `GET /api/v1/analytics/strategies` — Persists and lists user-scoped `MA_CROSSOVER` / `RSI_MEAN_REVERSION` strategy definitions in MongoDB `strategy_definitions`.
+- `POST /api/v1/analytics/backtests`, `GET /api/v1/analytics/backtests`, & `GET /api/v1/analytics/backtests/{id}` — Executes deterministic strategy backtests with fees, slippage, and stop-loss/take-profit rules, persisting bounded results to `backtest_runs` and summaries to `analytics_reports`.
+- `POST /api/v1/analytics/comparisons` & `GET /api/v1/analytics/comparisons` — Ranks >=2 completed runs owned by the user by Sharpe ratio and stores results in `strategy_comparisons`.
+- `GET /api/v1/analytics/reports` — Lists generated user `analytics_reports`.
+- `POST /api/v1/analytics/scenarios` & `GET /api/v1/analytics/scenarios` — Persists and lists scenario stress configurations in `simulation_scenarios`.
+
+## Portfolio Service (`portfolio-service`, HTTP `:8089`, gRPC `:9089`)
+
+- `GET /api/v1/portfolio/summary` — Authoritative cash balances (`cash_available`, `cash_reserved`, `cash_total`), holdings market value, cost basis, realized/unrealized P&L, and total equity per currency (decimal strings + minor units).
+- `GET /api/v1/portfolio/positions` — Holdings per instrument (`total_quantity`, `reserved_quantity`, `available_quantity`, `avg_cost`, `market_price`, `realized_pnl`, `unrealized_pnl`).
+- `GET /api/v1/portfolio/trades` — Paginated settled/pending trade execution history (`?instrument_id=&limit=&offset=`).
+- `GET /api/v1/portfolio/performance` — Historical `portfolio_snapshots` series (`?currency=&limit=`).
+- `POST /api/v1/portfolio/snapshots` — Captures durable valuation snapshots for the authenticated user.
+- `POST /api/v1/portfolio/reconcile` — Runs trade settlement recovery (`repair=true` default) and portfolio + ledger consistency reconciliation.
+
+## Notification Service (`notification-service`, HTTP `:8090`)
+
+- `GET /api/v1/notifications` — Paginated user notification delivery history (`EMAIL` / `PUSH`) with status (`QUEUED`, `SENT`, `FAILED`, `DEAD_LETTERED`).
 
 ## Order Management Service (`order-service`, HTTP `:8087`, gRPC `:9087`)
 
@@ -65,5 +92,6 @@ Requires `Authorization: Bearer <admin-HS256-JWT>` or `X-Admin-API-Key: <ADMIN_A
 - `UserService` ([user.proto](../../shared/proto/user/v1/user.proto))
 - `OrderService` ([order.proto](../../shared/proto/order/v1/order.proto)) — Implemented (Phase 5)
 - `MatchingService` ([matching.proto](../../shared/proto/matching/v1/matching.proto)) — Implemented (Phase 6)
-- `LedgerService` ([ledger.proto](../../shared/proto/ledger/v1/ledger.proto)) — Implemented (Phase 4)
-- `AnalyticsService` ([analytics.proto](../../shared/proto/analytics/v1/analytics.proto)) — Phase 8
+- `LedgerService` ([ledger.proto](../../shared/proto/ledger/v1/ledger.proto)) — Implemented (Phases 4 & 7, includes `CreditTradeProceeds`)
+- `PortfolioService` ([portfolio.proto](../../shared/proto/portfolio/v1/portfolio.proto)) — Implemented (Phase 7)
+- `AnalyticsService` ([analytics.proto](../../shared/proto/analytics/v1/analytics.proto)) — Schema contract defined; HTTP/JSON transport implemented in `analytics-service` (`:8091`) behind `api-gateway` (C++ `libgrpc++` not present on host)
