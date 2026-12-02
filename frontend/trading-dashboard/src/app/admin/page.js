@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { adminRequest, api } from "@/lib/api";
+import { invalidateInstrumentsCache } from "@/lib/instruments";
 import { useFetch } from "@/lib/hooks";
 import { Async, DataTable, Pane, Toast, statusBadge, useToast } from "@/components/ui";
 
@@ -40,9 +41,15 @@ export default function AdminPage() {
       await adminRequest(path, { key, method, body });
       show(ok);
       status.reload();
-      if (path.startsWith("/instruments")) instQ.reload();
+      if (path.startsWith("/instruments")) {
+        invalidateInstrumentsCache();
+        instQ.reload();
+      }
     } catch (e) {
-      if (path.startsWith("/instruments")) instQ.reload();
+      if (path.startsWith("/instruments")) {
+        invalidateInstrumentsCache();
+        instQ.reload();
+      }
       show(`${e.status === 401 || e.status === 403 ? "Not authorised: " : ""}${e.message}`, "error");
     } finally {
       setBusy(null);

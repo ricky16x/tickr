@@ -90,7 +90,10 @@ const t0 = performance.now();
 await pool(tasks, opt.concurrency);
 const elapsedS = (performance.now() - t0) / 1000;
 log(`submitted ${tasks.length} orders in ${elapsedS.toFixed(2)}s: accepted=${accepted} rejected=${rejected} errors=${serverErrors}`);
-if (!opt["tolerate-errors"]) check(serverErrors === 0, `${serverErrors} requests failed with 5xx/network errors`);
+if (!opt["tolerate-errors"]) {
+  check(serverErrors === 0, `${serverErrors} requests failed with 5xx/network errors`);
+  check(accepted > 0, "no orders were accepted (ensure market simulation is running in an OPEN session)");
+}
 
 // ---------------------------------------------------------------- idempotent replay
 let replayMismatch = 0, replayChecked = 0;

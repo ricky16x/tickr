@@ -45,21 +45,21 @@ const noopSub = () => () => {};
 
 export function useQuote(symbol) {
   return useSyncExternalStore(
-    useCallback((l) => (symbol ? quotes.subscribeKey(symbol, l) : noopSub()(l)), [symbol]),
+    useCallback((l) => (symbol ? quotes.subscribeKey(symbol, l) : noopSub()), [symbol]),
     () => (symbol ? quotes.get(symbol) : undefined),
     () => undefined,
   );
 }
 export function useBook(symbol) {
   return useSyncExternalStore(
-    useCallback((l) => (symbol ? books.subscribeKey(symbol, l) : noopSub()(l)), [symbol]),
+    useCallback((l) => (symbol ? books.subscribeKey(symbol, l) : noopSub()), [symbol]),
     () => (symbol ? books.get(symbol) : undefined),
     () => undefined,
   );
 }
 export function useTape(symbol) {
   return useSyncExternalStore(
-    useCallback((l) => (symbol ? tape.subscribeKey(symbol, l) : noopSub()(l)), [symbol]),
+    useCallback((l) => (symbol ? tape.subscribeKey(symbol, l) : noopSub()), [symbol]),
     () => (symbol ? tape.get(symbol) : undefined),
     () => undefined,
   );

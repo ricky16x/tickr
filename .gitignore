@@ -18,9 +18,19 @@ HANDOFF_PHASE_9_10.md
 # OS / editor
 .DS_Store
 .idea/
+.vscode/
 
 # Load-test reports
 tests/load/results/
 
 file-share/
 file-share.zip
+
+# Technical report (LaTeX source, PDF output, and build artifacts)
+TICKR_Technical_Report.tex
+TICKR_Technical_Report.pdf
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.toc

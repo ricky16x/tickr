@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useFetch, useMarketSubscription, usePrivateEvents, useQuote, useReloadOnEvents, useTape } from "@/lib/hooks";
 import { useInstruments } from "@/lib/instruments";
-import { formatDecimal } from "@/lib/money";
+import { formatDecimal, minorToDecimal } from "@/lib/money";
 import { DataTable, Pane, Pnl, PriceCell, RequireAuthNotice, Seg, Toast, fmtTime, useToast } from "@/components/ui";
 import OrdersTable, { TERMINAL } from "@/features/orders/OrdersTable";
 import CandleChart from "./CandleChart";
@@ -18,9 +18,9 @@ function QuoteStrip({ instrument }) {
   const live = useQuote(instrument?.symbol);
   const rest = useFetch((s) => api.quote(instrument.symbol, s), [instrument?.symbol], { enabled: !!instrument });
   const q = rest.data?.quote;
-  const last = live?.last ?? (q ? (q.last_price_minor / 100).toFixed(2) : undefined);
-  const bid = live?.bid ?? (q ? (q.bid_minor / 100).toFixed(2) : undefined);
-  const ask = live?.ask ?? (q ? (q.ask_minor / 100).toFixed(2) : undefined);
+  const last = live?.last ?? (q ? (q.last_price ?? minorToDecimal(q.last_price_minor)) : undefined);
+  const bid = live?.bid ?? (q ? (q.bid_price ?? minorToDecimal(q.bid_price_minor ?? q.bid_minor)) : undefined);
+  const ask = live?.ask ?? (q ? (q.ask_price ?? minorToDecimal(q.ask_price_minor ?? q.ask_minor)) : undefined);
   const chg = live?.changePct ?? q?.change_percent;
   const n = Number(chg);
   return (

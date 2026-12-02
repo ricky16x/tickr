@@ -105,7 +105,8 @@ lint: go-vet cpp-lint web-lint ## Run linters and static analysis across Go, C++
 APP_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.app.yml
 
 .PHONY: web-test app-build app-up app-down app-logs app-ps k8s-generate k8s-up k8s-down \
-	validate-deployments verify-phase10 bench-matching load-test dlq-redrive
+	validate-deployments verify-phase10 verify-static verify-bench verify-integration verify-live verify-chaos \
+	bench-matching load-test dlq-redrive
 
 web-test: ## Run frontend unit/component tests (Vitest)
 	npm run test:web
@@ -140,11 +141,24 @@ k8s-down: ## Delete the local kind cluster
 validate-deployments: ## Offline consistency checks for compose / k8s / prometheus / grafana
 	python3 scripts/validate-deployments.py
 
-verify-phase10: ## Phase 10 static checks (no Docker). Use ./scripts/verify-phase10.sh {bench|integration|live|chaos|all} for the rest
+verify-phase10: verify-static ## Phase 10 static checks (alias for verify-static)
+
+verify-static: ## Static verification across manifests, scripts, security regressions, and unit suites
 	./scripts/verify-phase10.sh static
 
-bench-matching: ## Measure in-process matching-engine throughput
+verify-bench: ## Measure in-process matching-engine throughput
 	./scripts/verify-phase10.sh bench
+
+verify-integration: ## Run PostgreSQL/Kafka/Redis/RabbitMQ crash-recovery and DLQ integration tests
+	./scripts/verify-phase10.sh integration
+
+verify-live: ## Verify live containerized stack health, Prometheus targets, JSON logs, tracing, and load integrity
+	./scripts/verify-phase10.sh live
+
+verify-chaos: ## Execute chaos kill-and-recovery verification across stateful trading services
+	./scripts/verify-phase10.sh chaos
+
+bench-matching: verify-bench ## Alias for verify-bench
 
 load-test: ## Black-box load + integrity test against the running gateway (:8080)
 	node tests/load/loadtest.mjs

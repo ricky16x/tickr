@@ -1,0 +1,150 @@
+name: TICKR CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-checks:
+    name: Go Build, Vet & Race Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            go.work.sum
+            **/go.sum
+
+      - name: Build, vet, and test all Go modules
+        run: |
+          set -euo pipefail
+          GO_MODULES=(
+            pkg
+            shared/gen/go
+            apps/market-simulation/instrument-service
+            apps/market-simulation/market-engine
+            apps/market-simulation/market-data-api
+            apps/market-simulation/market-admin-service
+            apps/trading-platform/api-gateway
+            apps/trading-platform/user-service
+            apps/trading-platform/order-service
+            apps/trading-platform/matching-engine
+            apps/trading-platform/portfolio-service
+            apps/trading-platform/ledger-service
+            apps/trading-platform/notification-service
+          )
+          for dir in "${GO_MODULES[@]}"; do
+            echo "==> verifying ${dir}"
+            (
+              cd "${dir}"
+              go build ./...
+              go vet ./...
+              go test -race -count=1 ./...
+            )
+          done
+
+  cpp-analytics:
+    name: C++20 Analytics (ASan/UBSan & cppcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install C++ toolchain and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ cmake ninja-build pkg-config libssl-dev libjsoncpp-dev libgtest-dev cppcheck
+
+      - name: Configure and build with sanitizers
+        run: |
+          cmake -S apps/analytics-service -B apps/analytics-service/build -DENABLE_SANITIZERS=ON
+          cmake --build apps/analytics-service/build -j"$(nproc)"
+
+      - name: Run GoogleTest suite
+        run: ctest --test-dir apps/analytics-service/build --output-on-failure
+
+      - name: Run cppcheck static analysis
+        run: |
+          cppcheck --enable=warning,style,performance,portability --std=c++20 --error-exitcode=1 \
+            -I apps/analytics-service/include apps/analytics-service/src
+
+  frontend:
+    name: Next.js Frontend Lint, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint:web
+
+      - name: Run Vitest suite
+        run: npm run test:web
+
+      - name: Build production Next.js bundle
+        run: npm run build:web
+
+  deployment-and-static:
+    name: Deployment Manifests & Static Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate Compose, Kubernetes, Prometheus & Grafana configs
+        run: |
+          python3 -m pip install --no-cache-dir pyyaml
+          python3 scripts/validate-deployments.py
+
+      - name: Verify shell script syntax & load-test helpers
+        run: |
+          for f in scripts/*.sh deployments/docker/migrate.sh; do
+            bash -n "$f"
+          done
+          node --test tests/load/lib.test.mjs
+          node --check tests/load/loadtest.mjs
+
+      - name: Validate Docker Compose YAML merge
+        run: |
+          cp -n .env.example .env || true
+          docker compose -f docker-compose.yml -f docker-compose.app.yml config >/dev/null
+
+  docker-build:
+    name: Container Image Build Verification
+    needs: [go-checks, cpp-analytics, frontend, deployment-and-static]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build analytics-service, web, and api-gateway images
+        run: |
+          docker build -f deployments/docker/Dockerfile.analytics -t tickr/analytics-service:ci .
+          docker build -f deployments/docker/Dockerfile.web -t tickr/web:ci .
+          docker build -f deployments/docker/Dockerfile.go-service \
+            --build-arg SERVICE_DIR=apps/trading-platform/api-gateway \
+            -t tickr/api-gateway:ci .

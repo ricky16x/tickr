@@ -238,9 +238,14 @@ export async function seedQuotes(symbols, restQuote, minorToDecimal) {
     entries.push([
       q.symbol,
       {
-        exchange_id: q.exchange_id, currency: q.currency, last: minorToDecimal(q.last_price_minor), bid: minorToDecimal(q.bid_minor),
-        ask: minorToDecimal(q.ask_minor), change: minorToDecimal(q.price_change_minor), changePct: q.change_percent, volume: q.volume,
-        scenario: q.scenario, stale: q.is_stale, dir: 0, ts: q.updated_at, seq: q.tick_sequence,
+        exchange_id: q.exchange_id, currency: q.currency,
+        last: q.last_price ?? minorToDecimal(q.last_price_minor),
+        bid: q.bid_price ?? minorToDecimal(q.bid_price_minor ?? q.bid_minor),
+        ask: q.ask_price ?? minorToDecimal(q.ask_price_minor ?? q.ask_minor),
+        change: q.price_change ?? minorToDecimal(q.price_change_minor),
+        changePct: q.change_percent, volume: q.volume,
+        scenario: q.scenario, stale: q.is_stale, dir: 0,
+        ts: q.simulation_time ?? q.updated_at, seq: q.tick_sequence,
       },
     ]);
   });

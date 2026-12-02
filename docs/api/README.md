@@ -92,8 +92,8 @@ Requires `Authorization: Bearer <admin-HS256-JWT>` or `X-Admin-API-Key: <ADMIN_A
 - `InstrumentService` ([instrument.proto](../../shared/proto/market/v1/instrument.proto))
 - `MarketControlService` ([market_control.proto](../../shared/proto/market/v1/market_control.proto))
 - `UserService` ([user.proto](../../shared/proto/user/v1/user.proto))
-- `OrderService` ([order.proto](../../shared/proto/order/v1/order.proto)) — Implemented (Phase 5)
-- `MatchingService` ([matching.proto](../../shared/proto/matching/v1/matching.proto)) — Implemented (Phase 6)
-- `LedgerService` ([ledger.proto](../../shared/proto/ledger/v1/ledger.proto)) — Implemented (Phases 4 & 7, includes `CreditTradeProceeds`)
-- `PortfolioService` ([portfolio.proto](../../shared/proto/portfolio/v1/portfolio.proto)) — Implemented (Phase 7)
-- `AnalyticsService` ([analytics.proto](../../shared/proto/analytics/v1/analytics.proto)) — Schema contract defined; HTTP/JSON transport implemented in `analytics-service` (`:8091`) behind `api-gateway` (C++ `libgrpc++` not present on host)
+- `OrderService` ([order.proto](../../shared/proto/order/v1/order.proto))
+- `MatchingService` ([matching.proto](../../shared/proto/matching/v1/matching.proto))
+- `LedgerService` ([ledger.proto](../../shared/proto/ledger/v1/ledger.proto)) — includes `CreditTradeProceeds`
+- `PortfolioService` ([portfolio.proto](../../shared/proto/portfolio/v1/portfolio.proto))
+- `AnalyticsService` ([analytics.proto](../../shared/proto/analytics/v1/analytics.proto)) — contract specification; active HTTP/JSON transport served on `analytics-service:8091` behind `api-gateway`

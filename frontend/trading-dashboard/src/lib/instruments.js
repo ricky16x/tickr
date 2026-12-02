@@ -5,6 +5,11 @@ import { api } from "./api";
 let cache = null;
 let inflight = null;
 
+export function invalidateInstrumentsCache() {
+  cache = null;
+  inflight = null;
+}
+
 export function loadInstruments() {
   if (cache) return Promise.resolve(cache);
   inflight ??= api
