@@ -1,0 +1,12 @@
+.git
+.env
+node_modules
+**/node_modules
+**/.next
+apps/analytics-service/build
+**/*.log
+coverage
+docs
+tests
+*.md
+!apps/analytics-service/README.md

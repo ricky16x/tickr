@@ -1,0 +1,488 @@
+# Full TICKR application stack (12 backend services + web), layered over the infrastructure in docker-compose.yml.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+#
+# Only the web UI (3000), api-gateway (8080: REST + WebSocket), Prometheus (9090), Grafana (3001) and Jaeger (16686)
+# are published to the host. Internal service ports stay on the Docker network on purpose: portfolio/notification/
+# analytics trust the gateway-injected X-Verified-User-ID header, so they must never be reachable by clients.
+# Copy .env.example to .env first; secrets below come from it (JWT_SECRET, ADMIN_*).
+
+x-go-common: &go-common
+  restart: unless-stopped
+  networks: [tickr-network]
+  environment: &go-env
+    TICKR_ENV: ${TICKR_ENV:-development}
+    TICKR_LOG_LEVEL: ${TICKR_LOG_LEVEL:-info}
+    TICKR_SHUTDOWN_TIMEOUT: ${TICKR_SHUTDOWN_TIMEOUT:-10s}
+    KAFKA_BROKERS: kafka:29092
+    REDIS_ADDR: redis:6379
+    RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-tickr}:${RABBITMQ_DEFAULT_PASS:-tickr_dev_password}@rabbitmq:5672/
+    OTEL_ENABLED: ${OTEL_ENABLED:-true}
+    OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4318
+
+services:
+  migrate:
+    image: postgres:16-bookworm
+    entrypoint: ["/bin/sh", "/migrate.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-tickr}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-tickr_dev_password}
+    volumes:
+      - ./deployments/docker/migrate.sh:/migrate.sh:ro
+      - ./infrastructure/postgres/migrations:/migrations:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+    networks: [tickr-network]
+
+  instrument-service:
+    <<: *go-common
+    image: tickr/instrument-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/market-simulation/instrument-service
+    environment:
+      <<: *go-env
+      TICKR_HTTP_ADDR: :8081
+      TICKR_GRPC_ADDR: :9081
+      POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_market_sim?sslmode=disable
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  market-engine:
+    <<: *go-common
+    image: tickr/market-engine:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/market-simulation/market-engine
+    environment:
+      <<: *go-env
+      TICKR_HTTP_ADDR: :8082
+      TICKR_GRPC_ADDR: :9082
+      POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_market_sim?sslmode=disable
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+      instrument-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8082/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  market-data-api:
+    <<: *go-common
+    image: tickr/market-data-api:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/market-simulation/market-data-api
+    environment:
+      <<: *go-env
+      TICKR_HTTP_ADDR: :8083
+      TICKR_GRPC_ADDR: :9083
+      POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_market_sim?sslmode=disable
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+      market-engine: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8083/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  market-admin-service:
+    <<: *go-common
+    image: tickr/market-admin-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/market-simulation/market-admin-service
+    environment:
+      <<: *go-env
+      TICKR_HTTP_ADDR: :8084
+      TICKR_GRPC_ADDR: :9084
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?set ADMIN_API_KEY in .env}
+      ADMIN_JWT_SECRET: ${ADMIN_JWT_SECRET:?set ADMIN_JWT_SECRET in .env}
+      INSTRUMENT_SERVICE_GRPC_ADDR: instrument-service:9081
+      MARKET_ENGINE_GRPC_ADDR: market-engine:9082
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      instrument-service: {condition: service_healthy}
+      market-engine: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8084/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  user-service:
+    <<: *go-common
+    image: tickr/user-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/user-service
+    environment:
+      <<: *go-env
+      USER_HTTP_ADDR: :8085
+      USER_GRPC_LISTEN_ADDR: :9085
+      USER_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
+      LEDGER_GRPC_ADDR: ledger-service:9086
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-168h}
+      INITIAL_FUNDING_INR_MINOR: ${INITIAL_FUNDING_INR_MINOR:-10000000}
+      INITIAL_FUNDING_USD_MINOR: ${INITIAL_FUNDING_USD_MINOR:-1000000}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      ledger-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8085/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  ledger-service:
+    <<: *go-common
+    image: tickr/ledger-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/ledger-service
+    environment:
+      <<: *go-env
+      LEDGER_HTTP_ADDR: :8086
+      LEDGER_GRPC_LISTEN_ADDR: :9086
+      LEDGER_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_ledger?sslmode=disable
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8086/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  order-service:
+    <<: *go-common
+    image: tickr/order-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/order-service
+    environment:
+      <<: *go-env
+      ORDER_HTTP_ADDR: :8087
+      ORDER_GRPC_LISTEN_ADDR: :9087
+      TRADING_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
+      LEDGER_GRPC_ADDR: ledger-service:9086
+      MARKET_DATA_GRPC_ADDR: market-data-api:9083
+      MATCHING_GRPC_ADDR: matching-engine:9088
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      ledger-service: {condition: service_healthy}
+      matching-engine: {condition: service_healthy}
+      market-data-api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8087/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  matching-engine:
+    <<: *go-common
+    image: tickr/matching-engine:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/matching-engine
+    environment:
+      <<: *go-env
+      MATCHING_HTTP_ADDR: :8088
+      MATCHING_GRPC_LISTEN_ADDR: :9088
+      TRADING_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8088/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  portfolio-service:
+    <<: *go-common
+    image: tickr/portfolio-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/portfolio-service
+    environment:
+      <<: *go-env
+      PORTFOLIO_HTTP_ADDR: :8089
+      PORTFOLIO_GRPC_LISTEN_ADDR: :9089
+      TRADING_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
+      LEDGER_GRPC_ADDR: ledger-service:9086
+      MARKET_DATA_GRPC_ADDR: market-data-api:9083
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      ledger-service: {condition: service_healthy}
+      market-data-api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8089/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  notification-service:
+    <<: *go-common
+    image: tickr/notification-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/notification-service
+    environment:
+      <<: *go-env
+      NOTIFICATION_HTTP_ADDR: :8090
+      TRADING_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  api-gateway:
+    <<: *go-common
+    image: tickr/api-gateway:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.go-service
+      args:
+        SERVICE_DIR: apps/trading-platform/api-gateway
+    environment:
+      <<: *go-env
+      GATEWAY_HTTP_ADDR: :8080
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      MARKET_DATA_GRPC_ADDR: market-data-api:9083
+      MARKET_DATA_HTTP_URL: http://market-data-api:8083
+      USER_SERVICE_HTTP_URL: http://user-service:8085
+      ORDER_SERVICE_HTTP_URL: http://order-service:8087
+      PORTFOLIO_SERVICE_HTTP_URL: http://portfolio-service:8089
+      NOTIFICATION_SERVICE_HTTP_URL: http://notification-service:8090
+      ANALYTICS_SERVICE_HTTP_URL: http://analytics-service:8091
+      LEDGER_GRPC_ADDR: ledger-service:9086
+      MATCHING_GRPC_ADDR: matching-engine:9088
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      kafka: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+      rabbitmq-init: {condition: service_completed_successfully}
+      user-service: {condition: service_healthy}
+      order-service: {condition: service_healthy}
+      market-data-api: {condition: service_healthy}
+      portfolio-service: {condition: service_healthy}
+      notification-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    ports:
+      - "8080:8080"
+
+  analytics-service:
+    image: tickr/analytics-service:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.analytics
+    restart: unless-stopped
+    networks: [tickr-network]
+    environment:
+      ANALYTICS_HTTP_ADDR: ":8091"
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME:-tickr}:${MONGO_INITDB_ROOT_PASSWORD:-tickr_dev_password}@mongodb:27017/?authSource=admin
+      MONGO_DATABASE: ${MONGO_DATABASE:-tickr_analytics}
+      MARKET_DATA_HTTP_URL: http://market-data-api:8083
+    depends_on:
+      mongodb: {condition: service_healthy}
+      market-data-api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8091/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  web:
+    image: tickr/web:local
+    build:
+      context: .
+      dockerfile: deployments/docker/Dockerfile.web
+      args:
+        TICKR_GATEWAY_URL: http://api-gateway:8080
+        TICKR_ADMIN_URL: http://market-admin-service:8084
+    restart: unless-stopped
+    networks: [tickr-network]
+    environment:
+      TICKR_OBS_HOSTS: "8080=api-gateway,8081=instrument-service,8082=market-engine,8083=market-data-api,8084=market-admin-service,8085=user-service,8086=ledger-service,8087=order-service,8088=matching-engine,8089=portfolio-service,8090=notification-service,8091=analytics-service"
+    depends_on:
+      api-gateway: {condition: service_healthy}
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/login"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # ---------------- observability ----------------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=3d", "--web.enable-lifecycle"]
+    volumes:
+      - ./infrastructure/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - tickr_prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks: [tickr-network]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-tickr_dev_password}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - tickr_grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on: [prometheus]
+    networks: [tickr-network]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+    networks: [tickr-network]
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    restart: unless-stopped
+    command: ["--kafka.server=kafka:29092"]
+    depends_on:
+      kafka: {condition: service_healthy}
+    networks: [tickr-network]
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
+      PG_EXPORTER_EXTEND_QUERY_PATH: /queries.yml
+    volumes:
+      - ./infrastructure/observability/postgres-exporter/queries.yml:/queries.yml:ro
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [tickr-network]
+
+volumes:
+  tickr_prometheus_data:
+  tickr_grafana_data:

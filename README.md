@@ -22,11 +22,13 @@ TICKR is a local-first distributed market simulation and paper trading platform 
   - `portfolio-service` (HTTP `:8089`, gRPC `:9089`, implemented Phase 7): Idempotent trade & partial-fill settlement, exact cost basis & P&L, RabbitMQ snapshot/reconciliation workers, rebuildable Redis cache
   - `notification-service` (HTTP `:8090`, implemented Phase 7): Kafka -> RabbitMQ email/push dispatch with retries, DLX, and PostgreSQL audit persistence
 - `apps/analytics-service/` (HTTP `:8091`, implemented Phase 8): C++20 computational analytics & backtesting engine (`SMA`, `EMA`, `RSI`, `MACD`, Bollinger Bands, `Sharpe`/`Sortino`/`VaR`/drawdown/correlation/regime, `MA_CROSSOVER` & `RSI_MEAN_REVERSION` backtests, strategy comparisons, native MongoDB `OP_MSG` + `SCRAM-SHA-256` persistence)
-- `frontend/trading-dashboard/`: Web terminal & dashboard (Next.js / React / JavaScript / Tailwind CSS)
+- `frontend/trading-dashboard/` (`:3000`, Phase 9): Institutional-style trading workstation — Overview, Markets, Trading Terminal, Portfolio, Orders, Watchlists, Strategy Lab, Admin, Observatory (Next.js / React / JavaScript / Tailwind CSS, canvas charts). See [docs/frontend/README.md](docs/frontend/README.md)
 - `pkg/`: Shared Go infrastructure packages (`config`, `logger`, `errors`, `events`, `money`, `database`, `redis`, `kafka`, `rabbitmq`, `tracing`, `metrics`, `health`, `testutil`)
 - `shared/`: Shared Protocol Buffer contracts (`proto/`), generated Go/gRPC bindings (`gen/go/`), event envelope schemas (`events/`), and schemas (`schemas/`)
 - `infrastructure/`: Database init scripts, SQL migrations, and broker configurations
-- `scripts/`: Development and verification scripts
+- `deployments/`: Dockerfiles, Kubernetes (kind) manifests; `docker-compose.app.yml`: full application stack (Phase 10)
+- `scripts/`: Development and verification scripts (`verify-phase10.sh` = benchmarks, integration, live, chaos)
+- `tests/load/`: load + integrity test against the gateway
 - `docs/`: Architecture, API, database, events, runbooks, and ADRs (`docs/adr/`)
 
 ## Quick Start
@@ -75,5 +77,38 @@ make go-test-integration
 ```bash
 make down
 ```
+
+## Run the whole system (Docker Compose)
+
+Prerequisites: Docker with Compose v2 (about 8 GB RAM free). Node 22 / Go 1.26 / CMake are only needed to build or test outside containers.
+
+```bash
+cp .env.example .env     # JWT_SECRET, ADMIN_API_KEY and ADMIN_JWT_SECRET are required
+make app-up              # infra + migrations + 12 backend services + web + Prometheus/Grafana/Jaeger
+make app-ps              # wait until everything is healthy
+```
+
+1. Open http://localhost:3000 and **register** — the backend funds the account with simulated INR and USD.
+2. Open **Admin**, enter `ADMIN_API_KEY` from `.env`, press **Start** to run the market simulation, then trade from **Trading**.
+3. Dashboards: Grafana http://localhost:3001 (`admin` / `tickr_dev_password`), Prometheus :9090, Jaeger :16686.
+
+| Task | Command |
+|------|---------|
+| Stop (keep data) / wipe everything | `make app-down` / `docker compose -f docker-compose.yml -f docker-compose.app.yml down -v` |
+| Local Kubernetes | `make k8s-up` / `make k8s-down` (needs kind + kubectl) |
+| Frontend dev server | `npm install && npm run dev:web` (backend must be running on :8080/:8084) |
+| Frontend tests / lint / build | `npm run test:web` · `npm run lint:web` · `npm run build:web` |
+| Phase 10 static verification (no Docker) | `make verify-phase10` |
+| Matching throughput benchmark | `make bench-matching` |
+| Infra integration, live stack, chaos | `./scripts/verify-phase10.sh integration \| live \| chaos` |
+| Load + integrity test | `make load-test` (or `node tests/load/loadtest.mjs --users 50 --orders 100`) |
+| Redrive dead-lettered messages | `RABBITMQ_URL=… make dlq-redrive` |
+
+## Documentation
+
+[Architecture](docs/architecture/README.md) · [diagrams](docs/architecture/diagrams.md) · [API](docs/api/README.md) · [realtime & errors](docs/api/realtime-and-errors.md) ·
+[database](docs/database/README.md) · [ERD](docs/database/erd.md) · [events](docs/events/README.md) · [event flows](docs/events/flows.md) ·
+[frontend](docs/frontend/README.md) · [deployments](deployments/README.md) · [runbooks](docs/runbooks/README.md) · [operations & incidents](docs/runbooks/operations.md) ·
+[security review](docs/security/audit.md) · [ADRs](docs/adr/).
 
 See [docs/runbooks/README.md](docs/runbooks/README.md) for troubleshooting and volume reset commands.

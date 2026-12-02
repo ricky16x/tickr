@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1.7
+# Next.js trading dashboard (standalone output). Build context = repository root.
+# Rewrites to the gateway / admin service are resolved at BUILD time, so pass the
+# in-network URLs as build args (defaults match the Compose and Kubernetes service names).
+FROM node:22-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY frontend/trading-dashboard/package.json frontend/trading-dashboard/
+RUN npm ci
+
+FROM deps AS build
+ARG TICKR_GATEWAY_URL=http://api-gateway:8080
+ARG TICKR_ADMIN_URL=http://market-admin-service:8084
+ARG NEXT_PUBLIC_WS_URL=
+ENV TICKR_GATEWAY_URL=$TICKR_GATEWAY_URL TICKR_ADMIN_URL=$TICKR_ADMIN_URL NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL \
+    NEXT_OUTPUT=standalone NEXT_TELEMETRY_DISABLED=1
+COPY frontend frontend
+RUN npm run build:web
+
+FROM node:22-alpine
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+WORKDIR /app
+RUN addgroup -S -g 10001 tickr && adduser -S -u 10001 -G tickr tickr
+COPY --from=build --chown=10001:10001 /app/frontend/trading-dashboard/.next/standalone ./
+COPY --from=build --chown=10001:10001 /app/frontend/trading-dashboard/.next/static ./frontend/trading-dashboard/.next/static
+USER 10001:10001
+EXPOSE 3000
+CMD ["node", "frontend/trading-dashboard/server.js"]
