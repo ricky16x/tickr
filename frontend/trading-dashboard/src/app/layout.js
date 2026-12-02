@@ -1,17 +1,18 @@
 import "./globals.css";
-import AppShell from "@/components/AppShell";
 
 export const metadata = {
-  title: "TICKR — Trading Workstation",
-  description: "Simulated markets, paper trading and strategy research.",
+  title: "TICKR — Market Simulation & Paper Trading",
+  description: "Every Tick. Every Trade. Every System.",
 };
 
+/**
+ * Root layout for the TICKR Next.js application.
+ * @param {{ children: import("react").ReactNode }} props
+ */
 export default function RootLayout({ children }) {
   return (
     <html lang="en">
-      <body>
-        <AppShell>{children}</AppShell>
-      </body>
+      <body className="min-h-screen antialiased">{children}</body>
     </html>
   );
 }
