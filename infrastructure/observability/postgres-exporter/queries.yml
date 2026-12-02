@@ -1,0 +1,33 @@
+# Custom business metrics read from tickr_trading (authoritative tables, read-only queries).
+tickr_settlement:
+  query: |
+    SELECT COUNT(*) FILTER (WHERE status = 'PENDING')::float8 AS pending,
+           COUNT(*) FILTER (WHERE status = 'FAILED')::float8  AS failed,
+           COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status = 'PENDING'))), 0)::float8 AS oldest_pending_seconds
+    FROM trade_settlements
+  metrics:
+    - pending: {usage: GAUGE, description: "Trade settlements awaiting ledger settlement"}
+    - failed: {usage: GAUGE, description: "Trade settlements in FAILED state"}
+    - oldest_pending_seconds: {usage: GAUGE, description: "Age of the oldest PENDING settlement (settlement lag)"}
+
+tickr_outbox:
+  query: |
+    SELECT (SELECT COUNT(*) FROM order_outbox WHERE status = 'PENDING')::float8     AS order_pending,
+           (SELECT COUNT(*) FROM matching_outbox WHERE status = 'PENDING')::float8  AS matching_pending,
+           (SELECT COUNT(*) FROM portfolio_outbox WHERE status = 'PENDING')::float8 AS portfolio_pending
+  metrics:
+    - order_pending: {usage: GAUGE, description: "Order outbox rows not yet published to Kafka"}
+    - matching_pending: {usage: GAUGE, description: "Matching outbox rows not yet published to Kafka"}
+    - portfolio_pending: {usage: GAUGE, description: "Portfolio outbox rows not yet published to Kafka"}
+
+tickr_deadletter:
+  query: |
+    SELECT COUNT(*) FILTER (WHERE status = 'PENDING')::float8 AS pending FROM deadletter_records
+  metrics:
+    - pending: {usage: GAUGE, description: "Dead-letter records awaiting redrive or discard"}
+
+tickr_reconciliation:
+  query: |
+    SELECT COALESCE((SELECT discrepancy_count FROM portfolio_reconciliations ORDER BY run_at DESC LIMIT 1), 0)::float8 AS last_discrepancies
+  metrics:
+    - last_discrepancies: {usage: GAUGE, description: "Discrepancies found by the most recent portfolio reconciliation run"}

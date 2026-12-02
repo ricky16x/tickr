@@ -17,6 +17,8 @@ TICKR is a local-first distributed paper trading and market simulation platform 
    - `notification-service` (Go — Phase 7 implemented, HTTP `:8090`): Kafka consumer dispatching idempotent `EMAIL`/`PUSH` notification jobs via RabbitMQ (`notifications.email`, `notifications.push`) with retries, DLX routing, and PostgreSQL audit persistence (`notifications`, `deadletter_records`).
    - `analytics-service` (C++20 — Phase 8 implemented, HTTP `:8091`): Technical indicators (`SMA`, `EMA`, `RSI`, `MACD`, Bollinger), risk/statistical metrics (`Sharpe`, `Sortino`, `VaR`, max drawdown, correlation, volume/VWAP, regime classification), strategy backtesting (`MA_CROSSOVER`, `RSI_MEAN_REVERSION`) and ranking, read-only `market-data-api` candle fetcher, and native BSON/`OP_MSG` (`SCRAM-SHA-256`) persistence into MongoDB `tickr_analytics`.
 
+> Diagrams (containers, order lifecycle, failure/recovery, deployment topologies): [diagrams.md](diagrams.md). Frontend: [../frontend/README.md](../frontend/README.md). Security review: [../security/audit.md](../security/audit.md).
+
 ## Shared Engineering Infrastructure (`pkg/` and `shared/`)
 
 - `pkg/auth`: HS256 JWT issuance/verification (`TokenManager`), Bearer extraction, and RBAC role helpers.

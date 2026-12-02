@@ -36,6 +36,15 @@ func run() int {
 	}
 
 	log := logger.New(cfg.ServiceName, cfg.LogLevel, os.Stdout)
+	for name, v := range map[string]string{"ADMIN_API_KEY": cfg.AdminAPIKey, "ADMIN_JWT_SECRET": cfg.AdminJWTSecret} {
+		if v == "" {
+			continue // unset credentials keep the service fail-closed (503), see internal/auth
+		}
+		if err := config.CheckSecret(cfg.Environment, name, v); err != nil {
+			log.Error("insecure configuration", "error", err)
+			return 1
+		}
+	}
 	ctx := context.Background()
 
 	shutdownTracer, err := tracing.Init(ctx, tracing.Options{

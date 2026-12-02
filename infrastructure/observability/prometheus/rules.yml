@@ -1,0 +1,56 @@
+groups:
+  - name: tickr-availability
+    rules:
+      - alert: TickrServiceDown
+        expr: up{job!~"rabbitmq|kafka-exporter|postgres-exporter"} == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.job }} is not scraping"
+          runbook: docs/runbooks/README.md#service-down
+      - alert: TickrHigh5xxRatio
+        expr: |
+          sum by (service) (rate(tickr_http_requests_total{status=~"5.."}[2m]))
+            / clamp_min(sum by (service) (rate(tickr_http_requests_total[2m])), 0.001) > 0.05
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.service }} 5xx ratio above 5%"}
+      - alert: TickrHighP95Latency
+        expr: |
+          histogram_quantile(0.95, sum by (le, service) (rate(tickr_http_request_duration_seconds_bucket[2m]))) > 0.5
+        for: 3m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.service }} p95 latency above 500ms"}
+  - name: tickr-messaging
+    rules:
+      - alert: TickrKafkaPublishErrors
+        expr: sum by (service) (increase(tickr_kafka_publish_errors_total[5m])) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.service }} failing to publish to Kafka"}
+      - alert: TickrKafkaConsumerLag
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 1000
+        for: 3m
+        labels: {severity: warning}
+        annotations: {summary: "Consumer group {{ $labels.consumergroup }} lagging on {{ $labels.topic }}"}
+      - alert: TickrDeadLetterQueueNotEmpty
+        expr: max by (queue) (rabbitmq_queue_messages{queue=~".*\\.dlq"}) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "DLQ {{ $labels.queue }} holds messages"
+          runbook: docs/runbooks/README.md#dlq-redrive
+  - name: tickr-settlement
+    rules:
+      - alert: TickrSettlementLag
+        expr: tickr_settlement_oldest_pending_seconds > 60
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Oldest PENDING trade settlement is {{ $value | humanizeDuration }} old"
+          runbook: docs/runbooks/README.md#settlement-lag
+      - alert: TickrSettlementFailures
+        expr: tickr_settlement_failed > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Trade settlements in FAILED state"}

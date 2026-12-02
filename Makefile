@@ -98,3 +98,56 @@ build: go-build cpp-build web-build ## Build Go, C++20, and Next.js workspaces
 test: go-test cpp-test ## Run all automated backend tests
 
 lint: go-vet cpp-lint web-lint ## Run linters and static analysis across Go, C++, and Next.js
+
+# ---------------------------------------------------------------------------
+# Phase 10: containers, Kubernetes, observability, verification
+# ---------------------------------------------------------------------------
+APP_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.app.yml
+
+.PHONY: web-test app-build app-up app-down app-logs app-ps k8s-generate k8s-up k8s-down \
+	validate-deployments verify-phase10 bench-matching load-test dlq-redrive
+
+web-test: ## Run frontend unit/component tests (Vitest)
+	npm run test:web
+
+app-build: ## Build all service images (Go x11, C++20 analytics, Next.js web)
+	$(APP_COMPOSE) build
+
+app-up: ## Start infrastructure + the full application stack (web :3000, gateway :8080, Grafana :3001)
+	$(APP_COMPOSE) up -d --build
+
+app-down: ## Stop the full stack (keeps volumes)
+	$(APP_COMPOSE) down
+
+app-logs: ## Follow logs of the full stack
+	$(APP_COMPOSE) logs -f --tail=100
+
+app-ps: ## Show container status/health of the full stack
+	$(APP_COMPOSE) ps
+
+k8s-generate: ## Regenerate deployments/k8s/tickr.yaml from repo sources
+	python3 deployments/k8s/generate.py
+
+k8s-up: app-build ## Create a kind cluster, load the tickr/*:local images and apply deployments/k8s/tickr.yaml
+	kind create cluster --name tickr --config deployments/k8s/kind-config.yaml || true
+	@for img in $$(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^tickr/.*:local$$'); do kind load docker-image $$img --name tickr; done
+	kubectl apply -f deployments/k8s/tickr.yaml
+	kubectl -n tickr rollout status deploy/api-gateway --timeout=300s
+
+k8s-down: ## Delete the local kind cluster
+	kind delete cluster --name tickr
+
+validate-deployments: ## Offline consistency checks for compose / k8s / prometheus / grafana
+	python3 scripts/validate-deployments.py
+
+verify-phase10: ## Phase 10 static checks (no Docker). Use ./scripts/verify-phase10.sh {bench|integration|live|chaos|all} for the rest
+	./scripts/verify-phase10.sh static
+
+bench-matching: ## Measure in-process matching-engine throughput
+	./scripts/verify-phase10.sh bench
+
+load-test: ## Black-box load + integrity test against the running gateway (:8080)
+	node tests/load/loadtest.mjs
+
+dlq-redrive: ## Move every dead-lettered RabbitMQ message back to its work queue
+	cd pkg && go run ./cmd/dlqredrive -all
