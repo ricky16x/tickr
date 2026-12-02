@@ -21,3 +21,6 @@ HANDOFF_PHASE_9_10.md
 
 # Load-test reports
 tests/load/results/
+
+file-share/
+file-share.zip
