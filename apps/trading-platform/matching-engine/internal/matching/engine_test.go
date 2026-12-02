@@ -207,7 +207,7 @@ func TestStopOrdersCancelModifyExpireDuplicateAndSnapshotRecovery(t *testing.T) 
 func BenchmarkMatchingEngineLimitAndMatch(b *testing.B) {
 	eng := newTestEngine()
 	now := time.Now().UTC()
-	for i := 0; i < b.N; i++ {
+	for i := 0; b.Loop(); i++ {
 		side := orderbook.SideSell
 		if i%2 == 1 {
 			side = orderbook.SideBuy
