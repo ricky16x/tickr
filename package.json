@@ -8,6 +8,7 @@
   "scripts": {
     "dev:web": "npm --workspace=frontend/trading-dashboard run dev",
     "build:web": "npm --workspace=frontend/trading-dashboard run build",
-    "lint:web": "npm --workspace=frontend/trading-dashboard run lint"
+    "lint:web": "npm --workspace=frontend/trading-dashboard run lint",
+    "test:web": "npm --workspace=frontend/trading-dashboard run test"
   }
 }
