@@ -41,7 +41,7 @@ BacktestResult BacktestEngine::run(
     const std::string& symbol,
     const std::vector<tickr::market::Candle>& candles,
     const StrategyConfig& cfg,
-    double periods_per_year) const {
+    double periods_per_year) {
   validate_config(cfg);
   if (candles.size() < 2) {
     throw std::invalid_argument("at least 2 candles are required to execute a backtest");

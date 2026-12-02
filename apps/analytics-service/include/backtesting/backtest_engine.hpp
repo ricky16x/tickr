@@ -88,14 +88,14 @@ struct StrategyComparison {
 
 class BacktestEngine {
  public:
-  [[nodiscard]] BacktestResult run(
+  [[nodiscard]] static BacktestResult run(
       const std::string& run_id,
       const std::string& owner_id,
       const std::string& exchange_id,
       const std::string& symbol,
       const std::vector<tickr::market::Candle>& candles,
       const StrategyConfig& cfg,
-      double periods_per_year = 252.0) const;
+      double periods_per_year = 252.0);
 };
 
 [[nodiscard]] StrategyComparison compare_backtest_runs(

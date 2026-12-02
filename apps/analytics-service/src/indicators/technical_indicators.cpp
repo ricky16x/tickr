@@ -1,6 +1,8 @@
 #include "indicators/technical_indicators.hpp"
 
 #include <cmath>
+#include <cstddef>
+#include <numeric>
 #include <stdexcept>
 
 namespace tickr::indicators {
@@ -36,10 +38,10 @@ std::vector<SeriesValue> compute_ema(std::span<const double> prices, std::size_t
     return out;
   }
 
-  double seed_sum = 0.0;
-  for (std::size_t i = 0; i < period; ++i) {
-    seed_sum += prices[i];
-  }
+  const double seed_sum = std::accumulate(
+      prices.begin(),
+      prices.begin() + static_cast<std::ptrdiff_t>(period),
+      0.0);
   double prev_ema = seed_sum / static_cast<double>(period);
   out[period - 1] = SeriesValue{prev_ema, true};
 
@@ -150,10 +152,10 @@ std::vector<BollingerPoint> compute_bollinger_bands(
 
   for (std::size_t i = period - 1; i < prices.size(); ++i) {
     const std::size_t start = i + 1 - period;
-    double sum = 0.0;
-    for (std::size_t k = start; k <= i; ++k) {
-      sum += prices[k];
-    }
+    const double sum = std::accumulate(
+        prices.begin() + static_cast<std::ptrdiff_t>(start),
+        prices.begin() + static_cast<std::ptrdiff_t>(i + 1),
+        0.0);
     const double mean = sum / static_cast<double>(period);
 
     double sq_diff_sum = 0.0;
