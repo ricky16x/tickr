@@ -87,7 +87,7 @@ export default function CandleChart({ symbol, interval, overlays, panes, onCross
         const bar = d ?? dataRef.current[dataRef.current.length - 1];
         if (!bar) return (hud.current.textContent = "");
         const dir = bar.close >= bar.open ? "up" : "down";
-        hud.current.className = `num !text-left ${dir}`;
+        hud.current.className = `num !text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px] ${dir}`;
         hud.current.textContent = `O ${bar.open.toFixed(2)}  H ${bar.high.toFixed(2)}  L ${bar.low.toFixed(2)}  C ${bar.close.toFixed(2)}  V ${(v?.value ?? bar.volume ?? 0).toLocaleString("en-US")}`;
       });
       setReady(true); // data may have arrived before the chart finished initialising
@@ -183,9 +183,9 @@ export default function CandleChart({ symbol, interval, overlays, panes, onCross
   }, [onCrosshair, candles.length, ready]);
 
   return (
-    <div className="relative h-full min-h-[260px] w-full">
+    <div className="relative h-full min-h-[260px] w-full overflow-hidden">
       <div ref={hud} className="num !text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px]" aria-live="off" />
-      <div ref={host} className="h-full w-full" data-chart />
+      <div ref={host} className="absolute inset-0" data-chart />
       <div className="absolute right-2 top-1 z-10 flex gap-2 text-fg-faint">
         {candlesQ.loading && <span>loading…</span>}
         {candlesQ.data && !candles.length && <span>no candles for this interval yet</span>}

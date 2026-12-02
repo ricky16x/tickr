@@ -156,8 +156,8 @@ export default function TradingTerminal() {
       {loading && <div className="p-2 text-fg-faint">Loading instruments…</div>}
       <QuoteStrip instrument={instrument} />
       <div className="grid flex-1 grid-cols-1 gap-px bg-line lg:grid-cols-[minmax(0,1fr)_260px] xl:grid-cols-[minmax(0,1fr)_260px_260px]">
-        <div className="grid min-h-0 grid-rows-[minmax(360px,1fr)_auto] gap-px bg-line lg:col-span-1">
-          <div className="bg-surface" style={{ minHeight: panes.rsi || panes.macd ? 520 : 360 }}>
+        <div className="grid min-h-0 grid-rows-[auto_auto] gap-px bg-line lg:col-span-1">
+          <div className="relative min-h-0 overflow-hidden bg-surface" style={{ height: panes.rsi || panes.macd ? 520 : 380 }}>
             {instrument && <CandleChart key={instrument.symbol} symbol={instrument.symbol} interval={interval} overlays={overlays} panes={panes} />}
           </div>
           <div className="grid gap-px bg-line xl:grid-cols-2">

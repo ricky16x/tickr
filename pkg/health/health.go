@@ -19,6 +19,7 @@ import (
 
 	"tickr/pkg/config"
 	"tickr/pkg/logger"
+	"tickr/pkg/tracing"
 	"google.golang.org/grpc"
 )
 
@@ -151,6 +152,10 @@ func ServeHTTPAndGRPC(
 	}
 	sigCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if probe != nil && probe.serviceName != "" && httpHandler != nil {
+		httpHandler = tracing.HTTPMiddleware(probe.serviceName, httpHandler)
+	}
 
 	srv := &http.Server{
 		Addr:              httpAddr,

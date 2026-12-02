@@ -18,6 +18,7 @@ import (
 	"tickr/pkg/health"
 	"tickr/pkg/metrics"
 	"tickr/pkg/money"
+	"tickr/pkg/tracing"
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
 )
@@ -336,6 +337,7 @@ func sanitizeReverseProxy(target *url.URL) *httputil.ReverseProxy {
 			if uid, ok := pr.In.Context().Value(verifiedUserIDCtxKey{}).(string); ok && uid != "" {
 				pr.Out.Header.Set("X-Verified-User-ID", uid)
 			}
+			tracing.InjectHTTPHeaders(pr.In.Context(), pr.Out.Header)
 		},
 	}
 }
