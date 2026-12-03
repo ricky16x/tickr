@@ -92,7 +92,7 @@ export default function PortfolioPage() {
         ) : <EquityCurve snapshots={perf.data?.snapshots ?? []} />}
       </Pane>
 
-      <div className="grid gap-px bg-line xl:grid-cols-2">
+      <div className="grid flex-1 gap-px bg-line xl:grid-cols-2">
         <Pane title={`Holdings (${posRows.length})`}>
           <Async state={positions} isEmpty={() => !posRows.length} empty="No holdings">
             {() => (

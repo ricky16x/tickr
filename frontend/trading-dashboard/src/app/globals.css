@@ -7,7 +7,7 @@
   --color-line: #1e2631;
   --color-fg: #d7dee8;
   --color-fg-dim: #8591a3;
-  --color-fg-faint: #5b6677;
+  --color-fg-faint: #76839a; /* >=4.5:1 on surface/canvas (was #5b6677 at 3.17:1) */
   --color-up: #2db57a;
   --color-down: #e5534b;
   --color-accent: #5b8def;

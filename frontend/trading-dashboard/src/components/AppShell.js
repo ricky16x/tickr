@@ -36,7 +36,7 @@ function SessionStrip() {
   const sessions = data?.sessions ?? [];
   const clock = sessions[0]?.logical_time;
   return (
-    <div className="flex items-center gap-3 text-fg-dim">
+    <div className="flex items-center gap-3 whitespace-nowrap text-fg-dim">
       {sessions.map((s) => (
         <span key={s.exchange_id} className="flex items-center gap-1">
           {s.exchange_id}
@@ -175,7 +175,7 @@ export default function AppShell({ children }) {
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`px-2 h-9 flex items-center border-b-2 ${active ? "border-accent text-fg" : "border-transparent text-fg-dim hover:text-fg"}`}
+                className={`px-2 h-9 flex items-center whitespace-nowrap border-b-2 ${active ? "border-accent text-fg" : "border-transparent text-fg-dim hover:text-fg"}`}
               >
                 {label}
               </Link>
@@ -195,8 +195,8 @@ export default function AppShell({ children }) {
         <div className="ml-auto flex items-center gap-2 xl:ml-3">
           {accessToken ? (
             <>
-              <span className="hidden text-fg-dim sm:inline">{user?.display_name || user?.email}</span>
-              <button className="btn" onClick={signOut}>
+              <span className="hidden max-w-[10rem] truncate text-fg-dim lg:inline">{user?.display_name || user?.email}</span>
+              <button className="btn whitespace-nowrap" onClick={signOut}>
                 Sign out
               </button>
             </>

@@ -112,7 +112,7 @@ function BacktestTab({ form, setForm, errors, setErrors, toast }) {
   );
   const m = run?.metrics;
   return (
-    <div className="grid gap-px bg-line xl:grid-cols-[320px_minmax(0,1fr)]">
+    <div className="grid flex-1 gap-px bg-line xl:grid-cols-[320px_minmax(0,1fr)]">
       <Pane title="Strategy configuration">
         <div className="flex flex-col gap-2 p-2">
           <div>
@@ -134,8 +134,12 @@ function BacktestTab({ form, setForm, errors, setErrors, toast }) {
             {form.strategy_type === "MA_CROSSOVER" && (
               <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={form.use_ema} onChange={set("use_ema")} /> Use EMA instead of SMA</label>
             )}
-            {COMMON.map(([k, l]) => inp(k, l))}
+            {COMMON.slice(0, 2).map(([k, l]) => inp(k, l))}
           </div>
+          <details className="border border-line" open={COMMON.slice(2).some(([k]) => errors[k])}>
+            <summary className="cursor-pointer select-none px-2 py-1 text-fg-dim hover:text-fg">Advanced: costs and risk limits</summary>
+            <div className="grid grid-cols-2 gap-2 p-2">{COMMON.slice(2).map(([k, l]) => inp(k, l))}</div>
+          </details>
           <hr className="border-line" />
           <div>
             <label className="lbl" htmlFor="sl-symbol">Symbol</label>

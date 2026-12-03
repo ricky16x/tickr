@@ -4,7 +4,7 @@ import { api, newIdempotencyKey } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useFetch, useHotkey, useQuote } from "@/lib/hooks";
 import { CURRENCY_SYMBOL, formatMinor, notionalMinor, parseDecimalToMinor } from "@/lib/money";
-import { Toast, useToast } from "@/components/ui";
+import { useToast } from "@/components/ui";
 
 const TYPES = ["MARKET", "LIMIT", "STOP_MARKET", "STOP_LIMIT"];
 const TIFS = ["DAY", "GTC", "IOC", "FOK"];
@@ -76,9 +76,11 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
     setPending(true);
     try {
       const o = await api.submitOrder(body, idem.current);
-      show(`${o.status}: ${side} ${qty} ${instrument.symbol}`);
+      show(`${o.status}: ${side} ${qty} ${instrument.symbol} · order ${String(o.order_id ?? "").slice(0, 8)}`);
       idem.current = newIdempotencyKey(); // next order gets a fresh key
       setQty("");
+      setLimit(""); // fresh price for the next order (ladder click or typing)
+      setStop("");
       onPlaced?.(o);
       bal.reload();
     } catch (err) {
@@ -90,13 +92,16 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
 
   const err = (k) => errors[k] && <p className="mt-0.5 text-down">{errors[k]}</p>;
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2 p-2" aria-label="Order ticket">
+    <form id="order-ticket" onSubmit={submit} noValidate className="flex flex-col gap-2 p-2" aria-label="Order ticket">
+      <div role="status" aria-live="polite" className={toast ? `border px-2 py-1.5 text-[12px] ${toast.kind === "error" ? "border-[#6b2c29] text-down" : "border-[#1d5a40] text-up"}` : "sr-only"}>
+        {toast?.text}
+      </div>
       <div className="grid grid-cols-2 gap-px">
         <button type="button" className={`btn ${side === "BUY" ? "btn-buy" : ""}`} aria-pressed={side === "BUY"} onClick={() => setSide("BUY")}>
-          Buy <kbd className="font-mono text-fg-faint">B</kbd>
+          Buy <kbd className="font-mono opacity-80">B</kbd>
         </button>
         <button type="button" className={`btn ${side === "SELL" ? "btn-sell" : ""}`} aria-pressed={side === "SELL"} onClick={() => setSide("SELL")}>
-          Sell <kbd className="font-mono text-fg-faint">S</kbd>
+          Sell <kbd className="font-mono opacity-80">S</kbd>
         </button>
       </div>
       <div className="grid grid-cols-2 gap-2">
@@ -141,7 +146,6 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
       <button className={`btn !h-8 ${side === "BUY" ? "btn-buy" : "btn-sell"}`} disabled={pending || !instrument} type="submit">
         {pending ? "Submitting…" : `${side} ${instrument?.symbol ?? ""}`}
       </button>
-      <Toast toast={toast} />
     </form>
   );
 }

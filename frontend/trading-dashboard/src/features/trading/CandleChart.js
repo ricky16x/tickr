@@ -40,6 +40,7 @@ function align(series, candles, pick) {
 export default function CandleChart({ symbol, interval, overlays, panes, onCrosshair }) {
   const host = useRef(null);
   const hud = useRef(null);
+  const [legend, setLegend] = useState([]);
   const chartRef = useRef(null);
   const refs = useRef({});
   const dataRef = useRef([]);
@@ -138,6 +139,20 @@ export default function CandleChart({ symbol, interval, overlays, panes, onCross
     };
     ["sma", "ema", "bb", "rsi", "macd"].forEach(remove);
     const d = indQ.data;
+    const lastVal = (arr, pick = (p) => p.value) => {
+      for (let i = (arr?.length ?? 0) - 1; i >= 0; i--) if (arr[i].valid !== false && pick(arr[i]) != null) return pick(arr[i]);
+      return null;
+    };
+    const f = (v) => (v == null ? "—" : Number(v).toFixed(2));
+    const lg = [];
+    if (d) {
+      if (overlays.sma) lg.push({ k: "SMA(20)", v: f(lastVal(d.sma)), c: COLORS.warn });
+      if (overlays.ema) lg.push({ k: "EMA(20)", v: f(lastVal(d.ema)), c: COLORS.violet });
+      if (overlays.bb) lg.push({ k: "BB(20, 2)", v: `${f(lastVal(d.bollinger, (p) => p.lower))} – ${f(lastVal(d.bollinger, (p) => p.upper))}`, c: "#4a6fa8" });
+      if (panes.rsi) lg.push({ k: "RSI(14)", v: f(lastVal(d.rsi)), c: COLORS.accent });
+      if (panes.macd) lg.push({ k: "MACD(12, 26, 9)", v: f(lastVal(d.macd, (p) => p.macd_line)), c: COLORS.accent });
+    }
+    setLegend(lg);
     if (!d) return;
     const line = (color, pane = 0, extra = {}) =>
       chart.addSeries(lib.LineSeries, { color, lineWidth: 1, lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false, ...extra }, pane);
@@ -145,7 +160,7 @@ export default function CandleChart({ symbol, interval, overlays, panes, onCross
     if (overlays.ema && d.ema) (r.ema = line(COLORS.violet)).setData(align(d.ema, candles, (p) => p.value));
     if (overlays.bb && d.bollinger) {
       r.bb = ["upper", "middle", "lower"].map((k) => {
-        const s = line(k === "middle" ? "#5b6677" : "#4a6fa8", 0, k === "middle" ? { lineStyle: 2 } : {});
+        const s = line(k === "middle" ? "#76839a" : "#4a6fa8", 0, k === "middle" ? { lineStyle: 2 } : {});
         s.setData(align(d.bollinger, candles, (p) => p[k]));
         return s;
       });
@@ -185,7 +200,22 @@ export default function CandleChart({ symbol, interval, overlays, panes, onCross
   return (
     <div className="relative h-full min-h-[260px] w-full overflow-hidden">
       <div ref={hud} className="num !text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px]" aria-live="off" />
-      <div ref={host} className="absolute inset-0" data-chart />
+      <div
+        ref={host}
+        className="absolute inset-0"
+        data-chart
+        role="img"
+        aria-label={`${symbol} ${interval} candlestick chart with volume${candles.length ? `, ${candles.length} bars, last close ${candles[candles.length - 1].close.toFixed(2)}` : ""}`}
+      />
+      {legend.length > 0 && (
+        <ul className="pointer-events-none absolute left-2 top-5 z-10 flex flex-wrap gap-x-3 text-[11px] text-fg-dim" aria-label="Indicators">
+          {legend.map((l) => (
+            <li key={l.k} className="num !text-left">
+              <span className="mr-1 inline-block h-2 w-2" style={{ background: l.c }} aria-hidden="true" />{l.k} <span className="text-fg">{l.v}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="absolute right-2 top-1 z-10 flex gap-2 text-fg-faint">
         {candlesQ.loading && <span>loading…</span>}
         {candlesQ.data && !candles.length && <span>no candles for this interval yet</span>}

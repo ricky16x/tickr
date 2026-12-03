@@ -6,7 +6,7 @@ import { DataTable, fmtTime, statusBadge } from "@/components/ui";
 
 export const TERMINAL = new Set(["FILLED", "CANCELLED", "REJECTED", "EXPIRED"]);
 
-export default function OrdersTable({ orders, onSelect, selectedId, onChanged, onError, compact = false, empty = "No orders" }) {
+export default function OrdersTable({ orders, onSelect, selectedId, onChanged, onError, compact = false, empty = "No orders", highlightId }) {
   const [busy, setBusy] = useState({});
   async function cancel(o, e) {
     e.stopPropagation();
@@ -36,7 +36,7 @@ export default function OrdersTable({ orders, onSelect, selectedId, onChanged, o
       sortable: false,
       render: (o) =>
         TERMINAL.has(o.status) ? null : (
-          <button className="btn !h-5 !px-2" disabled={busy[o.order_id] || o.status === "PENDING_CANCEL"} onClick={(e) => cancel(o, e)} aria-label={`Cancel order ${o.symbol}`}>
+          <button className="btn !px-2" disabled={busy[o.order_id] || o.status === "PENDING_CANCEL"} onClick={(e) => cancel(o, e)} aria-label={`Cancel ${o.side} ${o.quantity} ${o.symbol}${o.limit_price ? ` at ${o.limit_price}` : ""}, order ${String(o.order_id).slice(0, 8)}`}>
             Cancel
           </button>
         ),
@@ -49,6 +49,7 @@ export default function OrdersTable({ orders, onSelect, selectedId, onChanged, o
       rowKey={(o) => o.order_id}
       onRowClick={onSelect}
       selectedKey={selectedId}
+      rowClass={(o) => (o.order_id === highlightId ? "flash-up" : "")}
       initialSort={{ key: "created_at", dir: "desc" }}
       empty={empty}
     />

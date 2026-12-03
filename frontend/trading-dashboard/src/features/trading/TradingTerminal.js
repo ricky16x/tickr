@@ -76,20 +76,65 @@ function Positions() {
   );
 }
 
-function OpenOrdersPane({ toast }) {
+function OpenOrdersPane({ toast, symbol, reloadKey, highlightId }) {
   const { accessToken } = useAuth();
-  const q = useFetch((s) => api.orders({ limit: 100 }, s), [accessToken], { enabled: !!accessToken });
+  const q = useFetch((s) => api.orders({ limit: 100 }, s), [accessToken, reloadKey], { enabled: !!accessToken });
   useReloadOnEvents("orders", q.reload);
   const [tab, setTab] = useState("open");
-  const all = q.data?.orders ?? [];
-  const rows = tab === "open" ? all.filter((o) => !TERMINAL.has(o.status)) : all.filter((o) => TERMINAL.has(o.status));
+  const [thisSymbol, setThisSymbol] = useState(true);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const all = (q.data?.orders ?? []).filter((o) => !thisSymbol || o.symbol === symbol);
+  const open = all.filter((o) => !TERMINAL.has(o.status));
+  const rows = tab === "open" ? open : all.filter((o) => TERMINAL.has(o.status));
+
+  async function cancelAll() {
+    setBusy(true);
+    setConfirmAll(false);
+    const results = await Promise.allSettled(open.filter((o) => o.status !== "PENDING_CANCEL").map((o) => api.cancelOrder(o.order_id)));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    toast(failed ? `${failed} of ${results.length} cancels failed` : `Cancel requested for ${results.length} orders`, failed ? "error" : "ok");
+    setBusy(false);
+    q.reload();
+  }
+
   return (
     <Pane
       title="Orders"
-      right={<Seg label="Order view" options={[{ value: "open", label: `Open (${all.filter((o) => !TERMINAL.has(o.status)).length})` }, { value: "history", label: "History" }]} value={tab} onChange={setTab} />}
+      right={
+        <>
+          {tab === "open" && open.length > 0 &&
+            (confirmAll ? (
+              <>
+                <span className="text-down">Cancel {open.length}?</span>
+                <button className="btn btn-sell !h-5" onClick={cancelAll}>Confirm</button>
+                <button className="btn !h-5" onClick={() => setConfirmAll(false)}>No</button>
+              </>
+            ) : (
+              <button className="btn !h-5" disabled={busy} onClick={() => setConfirmAll(true)}>Cancel all</button>
+            ))}
+          <button className="btn btn-seg !h-5" aria-pressed={thisSymbol} onClick={() => setThisSymbol((v) => !v)} title="Show only orders for the selected symbol">
+            {symbol ? `${symbol} only` : "This symbol"}
+          </button>
+          <Seg label="Order view" options={[{ value: "open", label: `Open (${open.length})` }, { value: "history", label: "History" }]} value={tab} onChange={setTab} />
+        </>
+      }
     >
-      {!accessToken ? <RequireAuthNotice what="orders" /> : <OrdersTable compact orders={rows} onChanged={(m) => (toast(m), q.reload())} onError={(m) => toast(m, "error")} empty={q.loading ? "Loading…" : tab === "open" ? "No open orders" : "No order history"} />}
+      {!accessToken ? (
+        <RequireAuthNotice what="orders" />
+      ) : (
+        <OrdersTable compact orders={rows} highlightId={highlightId} onChanged={(m) => (toast(m), q.reload())} onError={(m) => toast(m, "error")} empty={q.loading ? "Loading…" : tab === "open" ? "No open orders" : "No order history"} />
+      )}
     </Pane>
+  );
+}
+
+function Group({ label, children }) {
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-1">
+      <span className="text-[10.5px] uppercase tracking-[0.06em] text-fg-faint">{label}</span>
+      {children}
+    </div>
   );
 }
 
@@ -101,6 +146,8 @@ export default function TradingTerminal() {
   const [overlays, setOverlays] = useState({ sma: true, ema: false, bb: false });
   const [panes, setPanes] = useState({ rsi: false, macd: false });
   const [price, setPrice] = useState();
+  const [reloadKey, setReloadKey] = useState(0);
+  const [highlightId, setHighlightId] = useState(null);
   const [toast, show] = useToast();
   const symbol = params.get("symbol");
   const exchangeParam = params.get("exchange");
@@ -120,37 +167,45 @@ export default function TradingTerminal() {
 
   const flip = (set) => (k) => set((s) => ({ ...s, [k]: !s[k] }));
   const exchanges = [...new Set(list.map((i) => i.exchange_id))];
+  const onPlaced = useCallback((o) => {
+    setReloadKey((k) => k + 1); // refetch orders now; WS events only confirm later
+    setHighlightId(o?.order_id ?? null);
+  }, []);
 
   return (
     <div className="flex min-h-full flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-2 py-1">
-        <label className="lbl !mb-0" htmlFor="tt-sym">Symbol</label>
-        <select
-          id="tt-sym"
-          className="field !w-48"
-          value={instrument ? `${instrument.exchange_id}:${instrument.symbol}` : ""}
-          onChange={(e) => {
-            const [ex, sym] = e.target.value.split(":");
-            select(list.find((i) => i.exchange_id === ex && i.symbol === sym));
-          }}
-        >
-          {exchanges.map((ex) => (
-            <optgroup key={ex} label={ex}>
-              {list.filter((i) => i.exchange_id === ex).map((i) => (
-                <option key={i.id} value={`${ex}:${i.symbol}`}>{i.symbol} — {i.name}</option>
-              ))}
-            </optgroup>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-surface px-2 py-1">
+        <Group label="Symbol">
+          <label className="sr-only" htmlFor="tt-sym">Symbol</label>
+          <select
+            id="tt-sym"
+            className="field !w-48"
+            value={instrument ? `${instrument.exchange_id}:${instrument.symbol}` : ""}
+            onChange={(e) => {
+              const [ex, sym] = e.target.value.split(":");
+              select(list.find((i) => i.exchange_id === ex && i.symbol === sym));
+            }}
+          >
+            {exchanges.map((ex) => (
+              <optgroup key={ex} label={ex}>
+                {list.filter((i) => i.exchange_id === ex).map((i) => (
+                  <option key={i.id} value={`${ex}:${i.symbol}`}>{i.symbol} — {i.name}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </Group>
+        <Group label="Interval"><Seg label="Interval" options={INTERVALS} value={interval} onChange={setIntervalV} /></Group>
+        <Group label="Overlays">
+          {[["sma", "SMA"], ["ema", "EMA"], ["bb", "BB"]].map(([k, l]) => (
+            <button key={k} className="btn btn-seg" aria-pressed={overlays[k]} onClick={() => flip(setOverlays)(k)}>{l}</button>
           ))}
-        </select>
-        <Seg label="Interval" options={INTERVALS} value={interval} onChange={setIntervalV} />
-        <span className="mx-1 h-4 w-px bg-line" />
-        {[["sma", "SMA"], ["ema", "EMA"], ["bb", "BB"]].map(([k, l]) => (
-          <button key={k} className="btn btn-seg" aria-pressed={overlays[k]} onClick={() => flip(setOverlays)(k)}>{l}</button>
-        ))}
-        {[["rsi", "RSI"], ["macd", "MACD"]].map(([k, l]) => (
-          <button key={k} className="btn btn-seg" aria-pressed={panes[k]} onClick={() => flip(setPanes)(k)}>{l}</button>
-        ))}
-        <div className="ml-auto"><Toast toast={toast} /></div>
+        </Group>
+        <Group label="Panes">
+          {[["rsi", "RSI"], ["macd", "MACD"]].map(([k, l]) => (
+            <button key={k} className="btn btn-seg" aria-pressed={panes[k]} onClick={() => flip(setPanes)(k)}>{l}</button>
+          ))}
+        </Group>
       </div>
       {error && <div role="alert" className="p-2 text-down">Could not load instruments: {error.message}</div>}
       {loading && <div className="p-2 text-fg-faint">Loading instruments…</div>}
@@ -161,7 +216,7 @@ export default function TradingTerminal() {
             {instrument && <CandleChart key={instrument.symbol} symbol={instrument.symbol} interval={interval} overlays={overlays} panes={panes} />}
           </div>
           <div className="grid gap-px bg-line xl:grid-cols-2">
-            <OpenOrdersPane toast={show} />
+            <OpenOrdersPane toast={show} symbol={instrument?.symbol} reloadKey={reloadKey} highlightId={highlightId} />
             <Pane title="Positions"><Positions /></Pane>
           </div>
         </div>
@@ -169,10 +224,24 @@ export default function TradingTerminal() {
           <Pane title="Order book"><DepthLadder exchange={instrument?.exchange_id} symbol={instrument?.symbol} onPick={setPrice} /></Pane>
           <Pane title="Tape (ticks)" bodyClass="max-h-[320px]">{instrument && <Tape symbol={instrument.symbol} />}</Pane>
         </div>
-        <Pane title="Order ticket" className="lg:col-span-2 xl:col-span-1">
-          <OrderTicket instrument={instrument} price={price} onPlaced={() => {}} />
-        </Pane>
+        <div className="lg:col-span-2 xl:col-span-1 xl:sticky xl:top-0 xl:self-start">
+          <Pane title="Order ticket">
+            <OrderTicket instrument={instrument} price={price} onPlaced={onPlaced} />
+          </Pane>
+        </div>
       </div>
+      <div className="fixed bottom-3 left-3 z-30"><Toast toast={toast} /></div>
+      <a
+        href="#order-ticket"
+        className="btn btn-primary fixed bottom-3 right-3 z-30 !h-9 !px-4 shadow-none xl:hidden"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("order-ticket")?.scrollIntoView({ block: "center" });
+          document.getElementById("ot-qty")?.focus({ preventScroll: true });
+        }}
+      >
+        Order ticket ↓
+      </a>
     </div>
   );
 }

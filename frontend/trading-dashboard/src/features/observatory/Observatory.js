@@ -108,6 +108,14 @@ export default function Observatory() {
   return (
     <div className="grid min-h-full gap-px bg-line">
       <Pane title={`Service readiness · ${ready}/${SERVICES.length} ready · polled every ${POLL_MS / 1000}s from /readyz and /metrics`}>
+        {Object.keys(rows).length > 0 && ready < SERVICES.length && (
+          <p className="border-b border-line px-2 py-1.5 text-fg-dim">
+            <span className="badge bad mr-2">unreachable</span>
+            means the dashboard server could not connect to that service port (it is not running, or is not on the network this server runs on).
+            {" "}<span className="badge bad mr-2">not ready</span>means it answered but its readiness check failed.
+            Start the full stack with <span className="font-mono text-fg">make app-up</span> to bring every service up.
+          </p>
+        )}
         <table className="tbl">
           <thead><tr><th>Service</th><th>Port</th><th>/readyz</th><th className="r">Req/s</th><th className="r">Avg latency ms</th><th className="r">Kafka pub/s</th><th className="r">Goroutines</th><th className="r">RSS MB</th><th>Req/s (last {HISTORY} samples)</th></tr></thead>
           <tbody>

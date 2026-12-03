@@ -15,7 +15,7 @@ function useAutoSize(ref, cb) {
 export const CHART_THEME = {
   layout: { background: { color: "#10141b" }, textColor: "#8591a3", fontFamily: "ui-monospace, Menlo, monospace", fontSize: 11, panes: { separatorColor: "#1e2631" } },
   grid: { vertLines: { color: "#141a22" }, horzLines: { color: "#141a22" } },
-  rightPriceScale: { borderColor: "#1e2631" },
+  rightPriceScale: { borderColor: "#1e2631", minimumWidth: 64 },
   timeScale: { borderColor: "#1e2631", timeVisible: true, secondsVisible: false },
   crosshair: { mode: 0 },
 };

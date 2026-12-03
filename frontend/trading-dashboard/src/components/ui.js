@@ -117,7 +117,7 @@ export function Seg({ options, value, onChange, label }) {
  * Fixed-row-height sortable table. `columns`: {key,label,align:'r',render?,sort?(row)=>value}.
  * Rows are memoised by identity of `rows`; keep row objects stable between updates.
  */
-export function DataTable({ columns, rows, rowKey, onRowClick, selectedKey, initialSort, empty = "No rows", maxRows }) {
+export function DataTable({ columns, rows, rowKey, onRowClick, selectedKey, initialSort, empty = "No rows", maxRows, rowClass }) {
   const [sort, setSort] = useState(initialSort ?? null);
   let data = rows;
   if (sort) {
@@ -166,7 +166,7 @@ export function DataTable({ columns, rows, rowKey, onRowClick, selectedKey, init
               onClick={onRowClick ? () => onRowClick(r) : undefined}
               onKeyDown={onRowClick ? (e) => e.key === "Enter" && onRowClick(r) : undefined}
               tabIndex={onRowClick ? 0 : undefined}
-              className={onRowClick ? "cursor-pointer" : ""}
+              className={`${onRowClick ? "cursor-pointer" : ""} ${rowClass?.(r) ?? ""}`}
             >
               {columns.map((c) => (
                 <td key={c.key} className={c.align === "r" ? "r num" : ""}>

@@ -77,7 +77,7 @@ export default function AdminPage() {
   }
 
   return (
-    <div className="grid min-h-full content-start gap-px bg-line">
+    <div className="grid min-h-full grid-rows-[auto_auto_auto_1fr] gap-px bg-line">
       <Pane title="Authorisation" right={<Toast toast={toast} />}>
         <form className="flex flex-wrap items-end gap-2 p-2" onSubmit={(e) => { e.preventDefault(); window.sessionStorage.setItem(KEY_STORE, draft); setKey(draft); }}>
           <div><label className="lbl" htmlFor="ad-key">Admin API key (X-Admin-API-Key)</label><input id="ad-key" className="field !w-72" type="password" autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} /></div>

@@ -54,7 +54,7 @@ export default function OverviewPage() {
 
   return (
     <div className="grid min-h-full gap-px bg-line lg:grid-cols-[minmax(0,1fr)_340px]">
-      <div className="grid gap-px bg-line content-start">
+      <div className="grid gap-px bg-line grid-rows-[auto_minmax(320px,1fr)_auto]">
         <Pane title="Accounts">
           {!en ? <RequireAuthNotice what="account equity" /> : (
             <Async state={summary} isEmpty={(d) => !(d.accounts ?? []).length} empty="No trading accounts">
@@ -77,7 +77,7 @@ export default function OverviewPage() {
             </Async>
           )}
         </Pane>
-        <Pane title="Equity curve & cumulative return" right={<Seg label="Currency" options={["INR", "USD"]} value={currency} onChange={setCurrency} />} className="h-[320px]" bodyClass="!overflow-hidden">
+        <Pane title="Equity curve & cumulative return" right={<Seg label="Currency" options={["INR", "USD"]} value={currency} onChange={setCurrency} />} bodyClass="!overflow-hidden">
           {!en ? <RequireAuthNotice what="the equity curve" /> : perf.data && !(perf.data.snapshots ?? []).length ? (
             <div className="p-3 text-fg-faint">No valuation snapshots yet. Capture one from <Link className="text-accent underline" href="/portfolio">Portfolio</Link>.</div>
           ) : perf.error && !perf.data ? <ErrorState error={perf.error} onRetry={perf.reload} /> : <EquityCurve snapshots={perf.data?.snapshots ?? []} />}
@@ -101,7 +101,7 @@ export default function OverviewPage() {
           )}
         </Pane>
       </div>
-      <div className="grid gap-px bg-line content-start">
+      <div className="grid gap-px bg-line grid-rows-[auto_auto_1fr]">
         <Pane title="Market sessions">
           <Async state={sessions} isEmpty={(d) => !(d.sessions ?? []).length} empty="No session data">
             {(d) => (
