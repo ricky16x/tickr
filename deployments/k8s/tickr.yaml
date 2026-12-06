@@ -1399,7 +1399,7 @@ data:
 
     CREATE INDEX IF NOT EXISTS ix_deadletter_records_status
         ON deadletter_records (status, created_at DESC);
-  000006_bug_fixes.up.sql: |
+  000006_matching_ordinal_and_release_tasks.up.sql: |
     -- Bug fixes: monotonic matching command replay ordinal, durable reservation release tasks,
     -- and SELL settlement position-debit intermediate state.
 
@@ -1439,7 +1439,7 @@ data:
     CREATE INDEX IF NOT EXISTS ix_order_release_tasks_pending
         ON order_release_tasks (next_attempt_at ASC)
         WHERE status = 'PENDING';
-  000007_design_fixes.up.sql: |
+  000007_snapshot_ordinals_outbox_leases_idempotency.up.sql: |
     -- Design fixes: allow seq=0 commands cleanly with log_ordinal, snapshot ordinal cutoff,
     -- outbox lease/DLQ columns, and idempotency attempt tracking.
 
@@ -1710,7 +1710,7 @@ data:
     CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending
         ON ledger_outbox (next_attempt_at ASC)
         WHERE status = 'PENDING';
-  000004_bug_fixes.up.sql: |
+  000004_compensation_uniqueness_and_expiry_idx.up.sql: |
     -- Bug fixes: prevent duplicate compensation transactions per original transaction
     -- and index active expiring fund reservations for background expiry sweep.
 
@@ -1721,7 +1721,7 @@ data:
     CREATE INDEX IF NOT EXISTS ix_fund_reservations_due_expiry
         ON fund_reservations (expires_at ASC)
         WHERE status = 'ACTIVE' AND expires_at IS NOT NULL;
-  000005_design_fixes.up.sql: |
+  000005_outbox_leases_and_settlement_buckets.up.sql: |
     -- Design fixes: ledger outbox lease/DLQ columns and sharded SYSTEM_SETTLEMENT buckets.
 
     ALTER TABLE ledger_outbox
