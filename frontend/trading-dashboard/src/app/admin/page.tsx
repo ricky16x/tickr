@@ -4,7 +4,7 @@ import type { AdminSimulationStatus, Instrument } from "@/types";
 import { adminRequest, api } from "@/lib/api";
 import { invalidateInstrumentsCache } from "@/lib/instruments";
 import { useFetch } from "@/lib/hooks";
-import { Async, DataTable, Pane, Toast, statusBadge, useToast } from "@/components/ui";
+import { ActionButton, Async, DataTable, MarketClocks, Pane, Toast, statusBadge, useToast } from "@/components/ui";
 
 const SCENARIOS = ["NORMAL", "BULL_MARKET", "BEAR_MARKET", "CRASH", "HIGH_VOLATILITY", "SIDEWAYS"];
 const KEY_STORE = "tickr.admin.key";
@@ -12,6 +12,7 @@ const KEY_STORE = "tickr.admin.key";
 export default function AdminPage() {
   const [key, setKey] = useState("");
   const [draft, setDraft] = useState("");
+  const [showKey, setShowKey] = useState(false);
   const [toast, show] = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [speed, setSpeed] = useState("1");
@@ -20,16 +21,33 @@ export default function AdminPage() {
   const [shockErr, setShockErr] = useState<Record<string, string>>({});
   const [confirmReset, setConfirmReset] = useState(false);
   const instQ = useFetch((s) => api.instruments({}, s), []);
+  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 2000 });
   const list = instQ.data?.instruments ?? [];
+  const sessions = sessionsQ.data?.sessions ?? [];
 
   useEffect(() => {
-    const k = window.sessionStorage.getItem(KEY_STORE) ?? "";
+    const k = (window.sessionStorage.getItem(KEY_STORE) ?? "").trim();
     setKey(k);
     setDraft(k);
   }, []);
 
-  const status = useFetch<AdminSimulationStatus>((s) => adminRequest("/status", { key, signal: s }), [key], { refreshMs: 2000 });
+  const activeKey = key.trim();
+  const [authPaused, setAuthPaused] = useState(false);
+  const status = useFetch<AdminSimulationStatus>((s) => adminRequest("/status", { key: activeKey, signal: s }), [activeKey], {
+    enabled: !!activeKey,
+    refreshMs: authPaused ? 0 : 2000,
+  });
   const st = status.data;
+
+  useEffect(() => {
+    const code = status.error?.status;
+    if (code === 401 || code === 403 || code === 429) {
+      setAuthPaused(true);
+    } else if (st) {
+      setAuthPaused(false);
+    }
+  }, [status.error?.status, st]);
+
   useEffect(() => {
     if (st?.active_scenario) setScenario(st.active_scenario);
     if (st?.speed_multiplier) setSpeed(String(st.speed_multiplier));
@@ -38,8 +56,9 @@ export default function AdminPage() {
   async function act(name: string, path: string, method: string, body: unknown, ok: string) {
     setBusy(name);
     try {
-      await adminRequest(path, { key, method, body });
+      await adminRequest(path, { key: activeKey, method, body });
       show(ok);
+      setAuthPaused(false);
       status.reload();
       if (path.startsWith("/instruments")) {
         invalidateInstrumentsCache();
@@ -95,84 +114,131 @@ export default function AdminPage() {
 
   return (
     <div className="grid min-h-full grid-rows-[auto_auto_auto_1fr] gap-px bg-line">
-      <Pane title="Authorisation" right={<Toast toast={toast} />}>
+      <Pane
+        title={
+          <span className="flex items-center gap-2">
+            Authorisation
+            {st ? (
+              <span className="badge ok">Authenticated</span>
+            ) : status.error ? (
+              <span className="badge bad">Auth failed</span>
+            ) : activeKey ? (
+              <span className="badge warn">Checking…</span>
+            ) : (
+              <span className="badge warn">Key required</span>
+            )}
+          </span>
+        }
+        right={<Toast toast={toast} />}
+      >
         <form
           className="flex flex-wrap items-end gap-2 p-2"
           onSubmit={(e) => {
             e.preventDefault();
-            window.sessionStorage.setItem(KEY_STORE, draft);
-            setKey(draft);
+            const cleaned = draft.trim();
+            window.sessionStorage.setItem(KEY_STORE, cleaned);
+            setDraft(cleaned);
+            setAuthPaused(false);
+            if (cleaned === activeKey) status.reload();
+            else setKey(cleaned);
           }}
         >
           <div>
             <label className="lbl" htmlFor="ad-key">
               Admin API key (X-Admin-API-Key)
             </label>
-            <input
-              id="ad-key"
-              className="field !w-72"
-              type="password"
-              autoComplete="off"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-            />
+            <div className="flex items-center gap-1">
+              <input
+                id="ad-key"
+                className="field !w-72"
+                type={showKey ? "text" : "password"}
+                autoComplete="off"
+                placeholder="tickr_local_admin_key"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <ActionButton type="button" variant="chip" onClick={() => setShowKey((s) => !s)}>
+                {showKey ? "Hide" : "Show"}
+              </ActionButton>
+            </div>
           </div>
-          <button className="btn" type="submit">
+          <ActionButton variant="primary" type="submit" disabled={!draft.trim()}>
             Use key
-          </button>
-          <button
-            className="btn"
+          </ActionButton>
+          <ActionButton
             type="button"
             onClick={() => {
               window.sessionStorage.removeItem(KEY_STORE);
+              setAuthPaused(false);
               setKey("");
               setDraft("");
             }}
           >
             Forget
-          </button>
+          </ActionButton>
           <span className="text-fg-faint">Held in this tab’s sessionStorage only and sent only to market-admin-service.</span>
         </form>
       </Pane>
 
       <Pane title="Simulation status">
-        <Async state={status} isEmpty={() => false}>
-          {() =>
-            st && (
-              <div className="flex flex-wrap items-center gap-x-8 gap-y-2 p-2">
-                <div>{statusBadge(st.status)}</div>
-                <div>
-                  <span className="text-fg-faint">Logical clock </span>
-                  <span className="num">{st.logical_time}</span>
+        {!activeKey ? (
+          <div className="p-3 text-fg-dim">
+            Enter <code className="font-mono text-fg">ADMIN_API_KEY</code> above (default in <code className="font-mono text-fg">.env</code>:{" "}
+            <code className="font-mono text-fg">tickr_local_admin_key</code>) and click <strong className="text-fg">Use key</strong> to load simulation controls.
+          </div>
+        ) : (
+          <Async state={status} isEmpty={() => false}>
+            {() =>
+              st && (
+                <div className="flex flex-wrap items-center gap-x-8 gap-y-2 p-2">
+                  <div>{statusBadge(st.status)}</div>
+                  <MarketClocks logicalTime={st.logical_time} />
+                  <div>
+                    <span className="text-fg-faint">UTC clock </span>
+                    <span className="num">{st.logical_time}</span>
+                  </div>
+                  <div>
+                    <span className="text-fg-faint">Speed </span>
+                    <span className="num">{st.speed_multiplier}×</span>
+                  </div>
+                  <div>
+                    <span className="text-fg-faint">Scenario </span>
+                    <span className="num">{st.active_scenario}</span>
+                  </div>
+                  <div>
+                    <span className="text-fg-faint">Tick interval </span>
+                    <span className="num">{st.tick_interval_ms} ms</span>
+                  </div>
+                  <div>
+                    <span className="text-fg-faint">Tick seq </span>
+                    <span className="num">{st.tick_sequence}</span>
+                  </div>
+                  <div>
+                    <span className="text-fg-faint">PRNG seed </span>
+                    <span className="num">{st.prng_seed}</span>
+                  </div>
+                  <div>
+                    <span className="text-fg-faint">Active instruments </span>
+                    <span className="num">{st.active_instruments}</span>
+                  </div>
+                  {sessions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-3 border-l border-line pl-4">
+                      {sessions.map((ses) => (
+                        <span key={ses.exchange_id} className="flex items-center gap-1.5">
+                          <span className="font-mono text-fg">{ses.exchange_id}</span>
+                          {statusBadge(ses.state)}
+                        </span>
+                      ))}
+                      <span className="text-[11px] text-fg-faint">
+                        (India 09:15–15:30 IST · US 09:30–16:00 ET)
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <span className="text-fg-faint">Speed </span>
-                  <span className="num">{st.speed_multiplier}×</span>
-                </div>
-                <div>
-                  <span className="text-fg-faint">Scenario </span>
-                  <span className="num">{st.active_scenario}</span>
-                </div>
-                <div>
-                  <span className="text-fg-faint">Tick interval </span>
-                  <span className="num">{st.tick_interval_ms} ms</span>
-                </div>
-                <div>
-                  <span className="text-fg-faint">Tick seq </span>
-                  <span className="num">{st.tick_sequence}</span>
-                </div>
-                <div>
-                  <span className="text-fg-faint">PRNG seed </span>
-                  <span className="num">{st.prng_seed}</span>
-                </div>
-                <div>
-                  <span className="text-fg-faint">Active instruments </span>
-                  <span className="num">{st.active_instruments}</span>
-                </div>
-              </div>
-            )
-          }
-        </Async>
+              )
+            }
+          </Async>
+        )}
       </Pane>
 
       <div className="grid gap-px bg-line lg:grid-cols-2">
@@ -181,15 +247,22 @@ export default function AdminPage() {
             <div className="flex flex-wrap gap-2">
               {(
                 [
-                  ["start", "Start", "/start", "Simulation started"],
-                  ["stop", "Stop", "/stop", "Simulation stopped"],
-                  ["pause", "Pause", "/pause", "Simulation paused"],
-                  ["resume", "Resume", "/resume", "Simulation resumed"],
+                  ["start", "Start", "/start", "Simulation started", "buy"],
+                  ["stop", "Stop", "/stop", "Simulation stopped", "sell"],
+                  ["pause", "Pause", "/pause", "Simulation paused", "default"],
+                  ["resume", "Resume", "/resume", "Simulation resumed", "primary"],
                 ] as const
-              ).map(([n, l, p, ok]) => (
-                <button key={n} type="button" className="btn" disabled={!!busy || !st} onClick={() => void act(n, p, "POST", {}, ok)}>
-                  {busy === n ? "…" : l}
-                </button>
+              ).map(([n, l, p, ok, variant]) => (
+                <ActionButton
+                  key={n}
+                  type="button"
+                  variant={variant}
+                  loading={busy === n}
+                  disabled={!!busy || !st}
+                  onClick={() => void act(n, p, "POST", {}, ok)}
+                >
+                  {l}
+                </ActionButton>
               ))}
             </div>
             <div className="flex items-end gap-2">
@@ -206,14 +279,31 @@ export default function AdminPage() {
                   aria-invalid={!speedOk}
                 />
               </div>
-              <button
+              <ActionButton
                 type="button"
-                className="btn"
-                disabled={!!busy || !speedOk}
+                variant="primary"
+                loading={busy === "speed"}
+                disabled={!!busy || !speedOk || !st}
                 onClick={() => void act("speed", "/speed", "PUT", { speed_multiplier: Number(speed) }, `Speed set to ${speed}×`)}
               >
                 Apply
-              </button>
+              </ActionButton>
+              <div className="flex items-center gap-1">
+                {[1, 10, 60, 300, 1000].map((v) => (
+                  <ActionButton
+                    key={v}
+                    type="button"
+                    variant="chip"
+                    disabled={!!busy || !st}
+                    onClick={() => {
+                      setSpeed(String(v));
+                      void act("speed", "/speed", "PUT", { speed_multiplier: v }, `Speed set to ${v}×`);
+                    }}
+                  >
+                    {v}×
+                  </ActionButton>
+                ))}
+              </div>
               {!speedOk && <span className="text-down">0 &lt; speed ≤ 1000</span>}
             </div>
             <div className="flex items-end gap-2">
@@ -227,36 +317,38 @@ export default function AdminPage() {
                   ))}
                 </select>
               </div>
-              <button
+              <ActionButton
                 type="button"
-                className="btn"
-                disabled={!!busy}
+                variant="primary"
+                loading={busy === "scenario"}
+                disabled={!!busy || !st}
                 onClick={() => void act("scenario", "/scenario", "POST", { scenario }, `Scenario → ${scenario}`)}
               >
                 Apply
-              </button>
+              </ActionButton>
             </div>
             <div className="border-t border-line pt-2">
               {!confirmReset ? (
-                <button type="button" className="btn btn-sell" disabled={!!busy} onClick={() => setConfirmReset(true)}>
+                <ActionButton type="button" variant="sell" disabled={!!busy || !st} onClick={() => setConfirmReset(true)}>
                   Reset simulation…
-                </button>
+                </ActionButton>
               ) : (
                 <div role="alertdialog" aria-label="Confirm reset" className="flex flex-wrap items-center gap-2">
                   <span className="text-down">Reset restarts the simulation clock and clears stored price/candle history. Continue?</span>
-                  <button
+                  <ActionButton
                     type="button"
-                    className="btn btn-sell"
+                    variant="sell"
+                    loading={busy === "reset"}
                     onClick={() => {
                       setConfirmReset(false);
                       void act("reset", "/reset", "POST", {}, "Simulation reset");
                     }}
                   >
                     Confirm reset
-                  </button>
-                  <button type="button" className="btn" onClick={() => setConfirmReset(false)}>
+                  </ActionButton>
+                  <ActionButton type="button" onClick={() => setConfirmReset(false)}>
                     Cancel
-                  </button>
+                  </ActionButton>
                 </div>
               )}
             </div>
@@ -307,9 +399,9 @@ export default function AdminPage() {
               </label>
               <input id="sh-rs" className="field" value={shock.reason} onChange={(e) => setShock({ ...shock, reason: e.target.value })} />
             </div>
-            <button className="btn btn-primary col-span-2" disabled={!!busy} type="submit">
+            <ActionButton className="col-span-2" variant="primary" loading={busy === "shock"} disabled={!st} type="submit">
               {busy === "shock" ? "Applying…" : "Inject shock"}
-            </button>
+            </ActionButton>
           </form>
         </Pane>
       </div>
@@ -331,9 +423,16 @@ export default function AdminPage() {
               label: "",
               sortable: false,
               render: (i) => (
-                <button type="button" className="btn !h-5" disabled={!!busy} onClick={() => toggle(i)}>
+                <ActionButton
+                  type="button"
+                  variant={i.trading_status === "ACTIVE" ? "sell" : "buy"}
+                  className="!h-5"
+                  loading={busy === `inst-${i.id}`}
+                  disabled={!!busy || !st}
+                  onClick={() => toggle(i)}
+                >
                   {i.trading_status === "ACTIVE" ? "Halt" : "Activate"}
-                </button>
+                </ActionButton>
               ),
             },
           ]}

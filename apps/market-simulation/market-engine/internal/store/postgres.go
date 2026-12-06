@@ -203,6 +203,24 @@ func (s *PostgresStore) SaveBatchForGeneration(ctx context.Context, snap sim.Sta
 	})
 }
 
+// SyncSessions synchronizes market_sessions rows with the engine's current evaluated session states.
+func (s *PostgresStore) SyncSessions(ctx context.Context, sessions map[string]string, logicalTime time.Time) error {
+	for exID, state := range sessions {
+		if _, err := s.pool.Exec(ctx, `
+			INSERT INTO market_sessions (exchange_id, state, logical_time, updated_at)
+			VALUES ($1, $2, $3, NOW())
+			ON CONFLICT (exchange_id) DO UPDATE SET
+				state = EXCLUDED.state,
+				logical_time = EXCLUDED.logical_time,
+				updated_at = NOW()`,
+			exID, state, logicalTime,
+		); err != nil {
+			return fmt.Errorf("sync session %s: %w", exID, err)
+		}
+	}
+	return nil
+}
+
 // SaveConfig persists control-plane simulation state changes (start, stop, pause, speed, scenario, reset).
 func (s *PostgresStore) SaveConfig(ctx context.Context, snap sim.StatusSnapshot) error {
 	_, err := s.pool.Exec(ctx, `

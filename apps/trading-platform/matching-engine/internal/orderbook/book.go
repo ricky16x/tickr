@@ -504,6 +504,31 @@ func (b *Book) BestOpposing(incomingSide string) (OpposingSource, bool) {
 	return b.BestOpposingFor(incomingSide, "", "")
 }
 
+// BestResting returns the highest-priority resting user order on side without mutating the book.
+func (b *Book) BestResting(side string) (*RestingOrder, bool) {
+	levels, pricesPtr := b.sideMaps(side)
+	if levels == nil || len(*pricesPtr) == 0 {
+		return nil, false
+	}
+	lvl := levels[(*pricesPtr)[0]]
+	if lvl == nil || lvl.orders.Len() == 0 {
+		return nil, false
+	}
+	return lvl.orders.Front().Value.(*RestingOrder), true
+}
+
+// BestSynthetic returns the top synthetic level on synSide (SideBidSyn or SideAskSyn).
+func (b *Book) BestSynthetic(synSide string) (SyntheticLevel, bool) {
+	s := b.synAsks
+	if synSide == SideBidSyn {
+		s = b.synBids
+	}
+	if len(s) == 0 || s[0].Quantity <= 0 {
+		return SyntheticLevel{}, false
+	}
+	return s[0], true
+}
+
 // BestOpposingFor picks the highest-priority opposing liquidity entry while enforcing self-trade prevention
 // by skipping resting user orders belonging to the same userID or accountID.
 func (b *Book) BestOpposingFor(incomingSide, userID, accountID string) (OpposingSource, bool) {

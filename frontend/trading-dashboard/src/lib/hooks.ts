@@ -1,7 +1,8 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { LiveQuote, RawCandle, TapeEntry } from "@/types";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { LiveQuote, PortfolioAccountSummary, PositionRecord, RawCandle, TapeEntry } from "@/types";
 import { useAuth } from "./auth";
+import { formatMinor, parseDecimalToMinor, toBigInt } from "./money";
 import {
   books,
   liveCandles,
@@ -272,4 +273,81 @@ export function useThrottled<T>(value: T, ms: number): T {
 export function useAllQuotes(): Map<string, LiveQuote> {
   useSyncExternalStore(quotes.subscribeAny, quotes.version, () => 0);
   return quotes.all();
+}
+
+/**
+ * Subscribe to live quotes for all held positions and compute real-time mark price,
+ * market value, and unrealized P&L in exact BigInt minor units on every WS tick.
+ */
+export function useLivePositions(rawPositions: PositionRecord[] | undefined): PositionRecord[] {
+  const symbols = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of rawPositions ?? []) {
+      if (p.total_quantity !== 0 && p.symbol) set.add(p.symbol);
+    }
+    return [...set].sort();
+  }, [rawPositions]);
+
+  useMarketSubscription("quotes", symbols);
+  const liveQuotes = useAllQuotes();
+
+  return useMemo(() => {
+    if (!rawPositions?.length) return [];
+    return rawPositions.map((p) => {
+      const q = liveQuotes.get(p.symbol);
+      const liveMark = parseDecimalToMinor(q?.last);
+      if (liveMark === null || p.total_quantity === 0) return p;
+      const qty = BigInt(p.total_quantity);
+      const avgMinor = parseDecimalToMinor(p.avg_cost) ?? toBigInt(p.avg_cost_minor);
+      const serverMv = parseDecimalToMinor(p.market_value) ?? (p.market_value_minor !== undefined ? toBigInt(p.market_value_minor) : null);
+      const serverUnr = parseDecimalToMinor(p.unrealized_pnl) ?? (p.unrealized_pnl_minor !== undefined ? toBigInt(p.unrealized_pnl_minor) : null);
+      const costBasis = serverMv !== null && serverUnr !== null ? serverMv - serverUnr : avgMinor * qty;
+      const mvMinor = liveMark * qty;
+      const unrMinor = mvMinor - costBasis;
+      return {
+        ...p,
+        market_price: formatMinor(liveMark),
+        market_price_minor: Number(liveMark),
+        market_value: formatMinor(mvMinor),
+        market_value_minor: Number(mvMinor),
+        unrealized_pnl: formatMinor(unrMinor),
+        unrealized_pnl_minor: Number(unrMinor),
+      };
+    });
+  }, [rawPositions, liveQuotes]);
+}
+
+/** Recomputes account summary holdings, unrealized P&L, and net equity from live positions. */
+export function useLiveAccountsSummary(
+  accounts: PortfolioAccountSummary[] | undefined,
+  livePositions: PositionRecord[],
+): PortfolioAccountSummary[] {
+  return useMemo(() => {
+    if (!accounts?.length) return [];
+    if (!livePositions.length) return accounts;
+    return accounts.map((a) => {
+      const held = livePositions.filter((p) => p.currency === a.currency);
+      if (!held.length) return a;
+      let holdingsMinor = 0n;
+      let unrealizedMinor = 0n;
+      for (const p of held) {
+        holdingsMinor += parseDecimalToMinor(p.market_value) ?? toBigInt(p.market_value_minor);
+        unrealizedMinor += parseDecimalToMinor(p.unrealized_pnl) ?? toBigInt(p.unrealized_pnl_minor);
+      }
+      const cashTotalMinor =
+        parseDecimalToMinor(a.cash_total) ??
+        (parseDecimalToMinor(a.cash_available) ?? toBigInt(a.cash_available_minor)) +
+          (parseDecimalToMinor(a.cash_reserved) ?? toBigInt(a.cash_reserved_minor));
+      const equityMinor = cashTotalMinor + holdingsMinor;
+      return {
+        ...a,
+        holdings_market_value: formatMinor(holdingsMinor),
+        holdings_market_minor: Number(holdingsMinor),
+        unrealized_pnl: formatMinor(unrealizedMinor),
+        unrealized_pnl_minor: Number(unrealizedMinor),
+        total_equity: formatMinor(equityMinor),
+        total_equity_minor: Number(equityMinor),
+      };
+    });
+  }, [accounts, livePositions]);
 }

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { useAllQuotes, useFetch, useMarketSubscription, usePrivateEvents, useReloadOnEvents } from "@/lib/hooks";
+import { useAllQuotes, useFetch, useLiveAccountsSummary, useLivePositions, useMarketSubscription, usePrivateEvents, useReloadOnEvents } from "@/lib/hooks";
 import { useInstruments } from "@/lib/instruments";
 import { CURRENCY_SYMBOL, formatDecimal, minorToDecimal, toBigInt } from "@/lib/money";
 import { seedQuotes } from "@/lib/ws";
@@ -53,11 +53,19 @@ export default function OverviewPage() {
   const { accessToken } = useAuth();
   const en = !!accessToken;
   const [currency, setCurrency] = useState<"INR" | "USD">("INR");
-  const summary = useFetch((s) => api.portfolioSummary(s), [accessToken], { enabled: en });
+  const summary = useFetch((s) => api.portfolioSummary(s), [accessToken], { enabled: en, refreshMs: 3000 });
+  const positions = useFetch((s) => api.positions(s), [accessToken], { enabled: en, refreshMs: 3000 });
   const perf = useFetch((s) => api.performance({ currency, limit: 500 }, s), [accessToken, currency], { enabled: en });
   const notes = useFetch((s) => api.notifications({ limit: 10 }, s), [accessToken], { enabled: en, refreshMs: 15000 });
-  const sessions = useFetch((s) => api.sessions(s), [], { refreshMs: 5000 });
-  useReloadOnEvents("portfolio", summary.reload);
+  const sessions = useFetch((s) => api.sessions(s), [], { refreshMs: 3000 });
+  const reloadPF = () => {
+    summary.reload();
+    positions.reload();
+  };
+  useReloadOnEvents("portfolio", reloadPF);
+  useReloadOnEvents("orders", reloadPF);
+  const livePositions = useLivePositions(positions.data?.positions);
+  const liveAccounts = useLiveAccountsSummary(summary.data?.accounts, livePositions);
   const { riskAlerts } = usePrivateEvents();
 
   return (
@@ -67,10 +75,10 @@ export default function OverviewPage() {
           {!en ? (
             <RequireAuthNotice what="account equity" />
           ) : (
-            <Async state={summary} isEmpty={(d) => !(d.accounts ?? []).length} empty="No trading accounts">
-              {(d) => (
+            <Async state={summary} isEmpty={() => !(liveAccounts ?? []).length} empty="No trading accounts">
+              {() => (
                 <DataTable
-                  rows={d.accounts}
+                  rows={liveAccounts}
                   rowKey={(a) => a.account_id}
                   columns={[
                     { key: "currency", label: "Ccy" },

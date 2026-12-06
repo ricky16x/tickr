@@ -227,3 +227,62 @@ func TestStartWhenPausedDoesNotDuplicateLoopAndCandleDeltaVolume(t *testing.T) {
 	}
 	_ = b1
 }
+
+func TestEnforceSessionsIndiaAndUSMarketHoursAndSpeed(t *testing.T) {
+	// 2026-12-01T04:00:00Z -> 09:30 IST (NSE-SIM OPEN), 23:00 EST prev day (US-SIM CLOSED)
+	indiaOpenEngine, err := NewEngine(EngineConfig{
+		PRNGSeed:        77,
+		TickInterval:    250 * time.Millisecond,
+		SpeedMultiplier: 1.0,
+		LogicalTime:     time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC),
+		EnforceSessions: true,
+	}, testExchanges(), testInstruments())
+	if err != nil {
+		t.Fatalf("NewEngine India hours: %v", err)
+	}
+	bInd, err := indiaOpenEngine.StepOnce(t.Context())
+	if err != nil {
+		t.Fatalf("StepOnce India hours: %v", err)
+	}
+	if len(bInd.Ticks) != 2 {
+		t.Fatalf("expected only 2 NSE-SIM ticks at 09:30 IST, got %d", len(bInd.Ticks))
+	}
+	for _, tk := range bInd.Ticks {
+		if tk.ExchangeID != "NSE-SIM" {
+			t.Fatalf("expected NSE-SIM only while US-SIM is CLOSED, got %s", tk.ExchangeID)
+		}
+	}
+
+	// Changing speed from admin accelerates effective wall tick interval immediately
+	snapFast, err := indiaOpenEngine.SetSpeed(10.0)
+	if err != nil {
+		t.Fatalf("SetSpeed(10): %v", err)
+	}
+	if snapFast.TickIntervalMS >= 250 {
+		t.Fatalf("expected faster effective TickIntervalMS (<250ms) at 10x speed, got %dms", snapFast.TickIntervalMS)
+	}
+
+	// 2026-12-01T14:30:00Z -> 20:00 IST (NSE-SIM CLOSED), 09:30 EST (US-SIM OPEN)
+	usOpenEngine, err := NewEngine(EngineConfig{
+		PRNGSeed:        77,
+		TickInterval:    250 * time.Millisecond,
+		SpeedMultiplier: 1.0,
+		LogicalTime:     time.Date(2026, 12, 1, 14, 30, 0, 0, time.UTC),
+		EnforceSessions: true,
+	}, testExchanges(), testInstruments())
+	if err != nil {
+		t.Fatalf("NewEngine US hours: %v", err)
+	}
+	bUS, err := usOpenEngine.StepOnce(t.Context())
+	if err != nil {
+		t.Fatalf("StepOnce US hours: %v", err)
+	}
+	if len(bUS.Ticks) != 2 {
+		t.Fatalf("expected only 2 US-SIM ticks at 09:30 EST, got %d", len(bUS.Ticks))
+	}
+	for _, tk := range bUS.Ticks {
+		if tk.ExchangeID != "US-SIM" {
+			t.Fatalf("expected US-SIM only while NSE-SIM is CLOSED, got %s", tk.ExchangeID)
+		}
+	}
+}

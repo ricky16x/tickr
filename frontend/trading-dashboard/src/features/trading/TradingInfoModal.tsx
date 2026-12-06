@@ -14,11 +14,11 @@ export default function TradingInfoModal({ open, onClose }: { open: boolean; onC
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onMouseDown={onClose}>
+    <div className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-label="Trading info and terminology"
-        className="pane max-h-[88vh] w-[min(760px,96vw)] border border-line bg-surface"
+        className="modal-panel pane max-h-[88vh] w-[min(760px,96vw)] border border-line bg-surface overflow-hidden"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <header className="pane-h !h-8">

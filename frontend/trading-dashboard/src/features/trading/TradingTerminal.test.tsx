@@ -54,6 +54,7 @@ vi.mock("@/lib/instruments", () => ({
 vi.mock("@/lib/api", () => ({
   api: {
     quote: vi.fn().mockResolvedValue({ quote: { last_price: "2945.00" } }),
+    sessions: vi.fn().mockResolvedValue({ sessions: [{ exchange_id: "NSE-SIM", state: "OPEN", logical_time: "2026-12-01T04:00:00Z" }] }),
     depth: vi.fn().mockResolvedValue({ bids: [], asks: [] }),
     matchingBook: vi.fn().mockResolvedValue({ bids: [], asks: [] }),
     candles: vi.fn().mockResolvedValue({ candles: [] }),
@@ -126,5 +127,13 @@ describe("TradingTerminal", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /trading info/i })).not.toBeInTheDocument();
+
+    expect(screen.getByText("IST")).toBeInTheDocument();
+    expect(screen.getByText(/EST|EDT/)).toBeInTheDocument();
+    const hlBar = screen.getByLabelText(/timeframe highs and lows/i);
+    expect(hlBar).toHaveTextContent("1m");
+    expect(hlBar).toHaveTextContent("1h");
+    expect(hlBar).toHaveTextContent("1d");
+    expect(hlBar).toHaveTextContent("ALL");
   });
 });

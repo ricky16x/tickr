@@ -6,6 +6,7 @@ import type { Instrument } from "@/types";
 import { api } from "@/lib/api";
 import { authStore, clearSession, hydrateAuth, useAuth } from "@/lib/auth";
 import { useFetch, useHotkey, usePrivateFeeds, useSocketStats } from "@/lib/hooks";
+import { MarketClocks } from "@/components/ui";
 import { useInstruments } from "@/lib/instruments";
 import {
   type ManagedSocket,
@@ -31,9 +32,9 @@ const NAV: ReadonlyArray<readonly [string, string]> = [
 
 function WsDot({ socket, label }: { socket: ManagedSocket; label: string }) {
   const s = useSocketStats(socket);
-  const cls = s.state === "open" ? "bg-up" : s.state === "idle" || s.state === "closed" ? "bg-fg-faint" : "bg-warn";
+  const cls = s.state === "open" ? "bg-up dot-live" : s.state === "idle" || s.state === "closed" ? "bg-fg-faint rounded-full" : "bg-warn rounded-full";
   return (
-    <span className="flex items-center gap-1 text-fg-faint" title={`${label}: ${s.state}`}>
+    <span className="flex items-center gap-1 text-fg-faint transition-colors" title={`${label}: ${s.state}`}>
       <span className={`inline-block h-1.5 w-1.5 ${cls}`} aria-hidden="true" />
       {label}
     </span>
@@ -41,22 +42,18 @@ function WsDot({ socket, label }: { socket: ManagedSocket; label: string }) {
 }
 
 function SessionStrip() {
-  const { data } = useFetch((s) => api.sessions(s), [], { refreshMs: 5000 });
+  const { data } = useFetch((s) => api.sessions(s), [], { refreshMs: 3000 });
   const sessions = data?.sessions ?? [];
   const clock = sessions[0]?.logical_time;
   return (
-    <div className="flex items-center gap-3 whitespace-nowrap text-fg-dim">
+    <div className="flex items-center gap-2.5 whitespace-nowrap text-fg-dim">
       {sessions.map((s) => (
         <span key={s.exchange_id} className="flex items-center gap-1">
           {s.exchange_id}
           <span className={`badge ${s.state === "OPEN" ? "ok" : s.state === "CLOSED" ? "bad" : "warn"}`}>{s.state}</span>
         </span>
       ))}
-      {clock && (
-        <span className="num" title="Simulation clock (logical time, UTC)">
-          SIM {new Date(clock).toISOString().slice(0, 19).replace("T", " ")}Z
-        </span>
-      )}
+      <MarketClocks logicalTime={clock} compact />
     </div>
   );
 }
@@ -84,11 +81,11 @@ function CommandBar({ open, onClose }: { open: boolean; onClose: () => void }) {
     onClose();
   };
   return (
-    <div className="fixed inset-0 z-50 bg-black/60" onMouseDown={onClose}>
+    <div className="modal-backdrop fixed inset-0 z-50 bg-black/65" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-label="Symbol search"
-        className="mx-auto mt-16 w-[min(520px,94vw)] border border-line bg-surface"
+        className="modal-panel mx-auto mt-16 w-[min(520px,94vw)] border border-line bg-surface overflow-hidden"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <input
@@ -170,18 +167,41 @@ export default function AppShell({ children }: { children: ReactNode }) {
     router.push("/login");
   }
 
+  // Spawn an expanding click ripple from pointer coordinates on any enabled .btn across the app
+  useEffect(() => {
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const btn = target?.closest?.(".btn") as HTMLButtonElement | null;
+      if (!btn || btn.disabled) return;
+      const rect = btn.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const size = Math.max(rect.width, rect.height);
+      const rip = document.createElement("span");
+      rip.className = "btn-ripple";
+      rip.setAttribute("aria-hidden", "true");
+      rip.style.width = `${size}px`;
+      rip.style.height = `${size}px`;
+      rip.style.left = `${ev.clientX - rect.left}px`;
+      rip.style.top = `${ev.clientY - rect.top}px`;
+      btn.appendChild(rip);
+      setTimeout(() => rip.remove(), 480);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+
   if (pathname === "/login") return <>{children}</>;
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-9 flex-none items-center gap-3 border-b border-line bg-surface px-2">
-        <Link href="/overview" className="font-semibold tracking-[0.18em] text-fg">
+      <header className="flex h-10 flex-none items-center gap-3 border-b border-line bg-surface px-2.5">
+        <Link href="/overview" className="font-semibold tracking-[0.18em] text-fg transition-transform duration-150 hover:scale-105 active:scale-95">
           TICKR
         </Link>
         <button type="button" className="btn md:hidden" aria-expanded={navOpen} aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>
           Menu
         </button>
-        <nav aria-label="Workspaces" className="hidden items-center md:flex">
+        <nav aria-label="Workspaces" className="hidden items-center gap-0.5 md:flex">
           {NAV.map(([href, label]) => {
             const active = pathname === href || pathname.startsWith(href + "/");
             return (
@@ -189,8 +209,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`px-2 h-9 flex items-center whitespace-nowrap border-b-2 transition-colors duration-75 ${
-                  active ? "border-accent text-fg" : "border-transparent text-fg-dim hover:text-fg"
+                className={`px-2.5 h-7 rounded-md flex items-center whitespace-nowrap transition-all duration-150 active:scale-95 ${
+                  active ? "bg-[#1b273a] text-fg shadow-[inset_0_0_0_1px_#35507a]" : "text-fg-dim hover:bg-raised hover:text-fg"
                 }`}
               >
                 {label}

@@ -1,13 +1,13 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { OrderRecord } from "@/types";
+import type { OrderRecord, RawCandle } from "@/types";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { useFetch, useLocalJSON, useMarketSubscription, useQuote, useReloadOnEvents, useTape } from "@/lib/hooks";
+import { useFetch, useLivePositions, useLocalJSON, useMarketSubscription, useQuote, useReloadOnEvents, useTape } from "@/lib/hooks";
 import { useInstruments } from "@/lib/instruments";
 import { formatDecimal, minorToDecimal, toBigInt } from "@/lib/money";
-import { DataTable, Pane, Pnl, PriceCell, RequireAuthNotice, Seg, Toast, fmtTime, useToast } from "@/components/ui";
+import { DataTable, MarketClocks, Pane, Pnl, PriceCell, RequireAuthNotice, Seg, Toast, fmtTime, useToast } from "@/components/ui";
 import OrdersTable, { TERMINAL } from "@/features/orders/OrdersTable";
 import CandleChart from "./CandleChart";
 import DepthLadder from "./DepthLadder";
@@ -24,6 +24,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, M
 function QuoteStrip({ instrument }: { instrument: { symbol: string; name?: string } | null }) {
   const live = useQuote(instrument?.symbol);
   const rest = useFetch((s) => api.quote(instrument!.symbol, s), [instrument?.symbol], { enabled: !!instrument });
+  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 3000 });
   const q = rest.data?.quote;
   const last = live?.last ?? (q ? (q.last_price ?? minorToDecimal(q.last_price_minor)) : undefined);
   const bid = live?.bid ?? (q ? (q.bid_price ?? minorToDecimal(q.bid_price_minor ?? q.bid_minor)) : undefined);
@@ -31,7 +32,7 @@ function QuoteStrip({ instrument }: { instrument: { symbol: string; name?: strin
   const chg = live?.changePct ?? q?.change_percent;
   const n = Number(chg);
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 px-2 h-8 border-b border-line bg-surface">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 px-2 py-1 min-h-8 border-b border-line bg-surface">
       <span className="font-mono text-[13px] font-semibold">{instrument?.symbol ?? "—"}</span>
       <span className="text-fg-faint">{instrument?.name}</span>
       <span className="flex items-center gap-1 text-fg-faint">
@@ -48,6 +49,115 @@ function QuoteStrip({ instrument }: { instrument: { symbol: string; name?: strin
       </span>
       {live?.scenario && <span className="badge">{live.scenario}</span>}
       {live?.stale && <span className="badge warn">stale</span>}
+      <div className="ml-auto flex items-center gap-2">
+        <MarketClocks logicalTime={sessionsQ.data?.sessions?.[0]?.logical_time} compact />
+      </div>
+    </div>
+  );
+}
+
+const candleHigh = (c?: RawCandle): number | null => {
+  if (!c) return null;
+  const v = c.high !== undefined ? Number(c.high) : Number(c.high_minor ?? 0) / 100;
+  return Number.isFinite(v) && v > 0 ? v : null;
+};
+
+const candleLow = (c?: RawCandle): number | null => {
+  if (!c) return null;
+  const v = c.low !== undefined ? Number(c.low) : Number(c.low_minor ?? 0) / 100;
+  return Number.isFinite(v) && v > 0 ? v : null;
+};
+
+function RangeStatsBar({
+  symbol,
+  activeInterval,
+  onSelectInterval,
+}: {
+  symbol?: string;
+  activeInterval: string;
+  onSelectInterval: (iv: string) => void;
+}) {
+  const live = useQuote(symbol);
+  const q = useFetch(
+    async (signal) => {
+      const sym = symbol!;
+      const [m1, m5, m15, m30, h1, dAll] = await Promise.all([
+        api.candles(sym, { interval: "1m", limit: 1 }, signal),
+        api.candles(sym, { interval: "5m", limit: 1 }, signal),
+        api.candles(sym, { interval: "15m", limit: 1 }, signal),
+        api.candles(sym, { interval: "30m", limit: 1 }, signal),
+        api.candles(sym, { interval: "1h", limit: 1 }, signal),
+        api.candles(sym, { interval: "1d", limit: 1000 }, signal),
+      ]);
+      const pickOne = (rows?: RawCandle[]) => {
+        const hi = candleHigh(rows?.[0]);
+        const lo = candleLow(rows?.[0]);
+        return { hi, lo };
+      };
+      let allHi: number | null = null;
+      let allLo: number | null = null;
+      for (const c of dAll?.candles ?? []) {
+        const hi = candleHigh(c);
+        const lo = candleLow(c);
+        if (hi !== null && (allHi === null || hi > allHi)) allHi = hi;
+        if (lo !== null && (allLo === null || lo < allLo)) allLo = lo;
+      }
+      return {
+        "1m": pickOne(m1?.candles),
+        "5m": pickOne(m5?.candles),
+        "15m": pickOne(m15?.candles),
+        "30m": pickOne(m30?.candles),
+        "1h": pickOne(h1?.candles),
+        "1d": pickOne(dAll?.candles),
+        ALL: { hi: allHi, lo: allLo },
+      } as Record<string, { hi: number | null; lo: number | null }>;
+    },
+    [symbol],
+    { enabled: !!symbol, refreshMs: 5000 },
+  );
+
+  const livePx = live?.last ? Number(live.last) : null;
+  const ranges = (["1m", "5m", "15m", "30m", "1h", "1d", "ALL"] as const).map((k) => {
+    const base = q.data?.[k] ?? { hi: null, lo: null };
+    let hi = base.hi;
+    let lo = base.lo;
+    if (livePx !== null && Number.isFinite(livePx) && livePx > 0) {
+      if (hi === null || livePx > hi) hi = livePx;
+      if (lo === null || livePx < lo) lo = livePx;
+    }
+    return { key: k, hi, lo };
+  });
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-line bg-canvas px-2 py-1 text-[11px]"
+      aria-label="Timeframe highs and lows"
+    >
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">High / Low</span>
+      {ranges.map(({ key, hi, lo }) => {
+        const isIv = key !== "ALL";
+        const active = isIv && activeInterval === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            disabled={!isIv}
+            onClick={() => isIv && onSelectInterval(key)}
+            className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 transition-colors ${
+              active
+                ? "border-[#35507a] bg-[#1a2538] text-fg"
+                : isIv
+                  ? "border-line bg-surface text-fg-dim hover:border-[#2e3b4e] hover:text-fg cursor-pointer"
+                  : "border-line bg-surface text-fg-dim"
+            }`}
+            title={isIv ? `Switch chart to ${key} timeframe` : "Full recorded trading history High / Low"}
+          >
+            <span className="font-mono font-semibold">{key}</span>
+            <span className="num up">H {hi !== null ? hi.toFixed(2) : "—"}</span>
+            <span className="num down">L {lo !== null ? lo.toFixed(2) : "—"}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -71,10 +181,11 @@ function Tape({ symbol }: { symbol: string }) {
 
 function Positions() {
   const { accessToken } = useAuth();
-  const q = useFetch((s) => api.positions(s), [accessToken], { enabled: !!accessToken });
+  const q = useFetch((s) => api.positions(s), [accessToken], { enabled: !!accessToken, refreshMs: 2500 });
   useReloadOnEvents("portfolio", q.reload);
+  useReloadOnEvents("orders", q.reload);
+  const rows = useLivePositions(q.data?.positions);
   if (!accessToken) return <RequireAuthNotice what="live positions" />;
-  const rows = q.data?.positions ?? [];
   return (
     <DataTable
       rows={rows}
@@ -393,6 +504,7 @@ export default function TradingTerminal() {
       )}
       {loading && <div className="p-2 text-fg-faint">Loading instruments…</div>}
       <QuoteStrip instrument={instrument} />
+      <RangeStatsBar symbol={instrument?.symbol} activeInterval={interval} onSelectInterval={setIntervalV} />
 
       <div
         className="flex flex-1 flex-col xl:flex-row bg-line gap-px"

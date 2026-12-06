@@ -25,6 +25,28 @@ type EngineConfig struct {
 	EnforceSessions   bool // When false, instruments continue generating ticks even outside local market hours for 24/7 local dev
 }
 
+const (
+	minWallTickInterval = 40 * time.Millisecond
+	maxWallTickInterval = time.Second
+)
+
+func effectiveWallInterval(base time.Duration, speed float64) time.Duration {
+	if base <= 0 {
+		base = 250 * time.Millisecond
+	}
+	if speed <= 0 {
+		return base
+	}
+	d := time.Duration(float64(base) / speed)
+	if d < minWallTickInterval {
+		return minWallTickInterval
+	}
+	if d > maxWallTickInterval {
+		return maxWallTickInterval
+	}
+	return d
+}
+
 // Engine drives concurrent per-instrument GBM price simulation, synthetic liquidity,
 // logical clock progression, scenarios, shocks, and bounded event emission.
 type Engine struct {
@@ -56,6 +78,7 @@ type Engine struct {
 
 	outbound       chan TickBatch
 	scenarioEvents chan ScenarioChange
+	speedCh        chan struct{}
 	cancelLoop     context.CancelFunc
 	loopDone       chan struct{}
 }
@@ -110,6 +133,7 @@ func NewEngine(cfg EngineConfig, exchanges []ExchangeSpec, instruments []Instrum
 		candles:         newCandleAggregator(),
 		outbound:        make(chan TickBatch, cfg.OutboundQueueSize),
 		scenarioEvents:  make(chan ScenarioChange, 32),
+		speedCh:         make(chan struct{}, 1),
 	}
 
 	for _, ex := range exchanges {
@@ -143,16 +167,18 @@ func (e *Engine) ScenarioChanges() <-chan ScenarioChange {
 func (e *Engine) StatusSnapshot() StatusSnapshot {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return StatusSnapshot{
-		Status:            e.status,
-		SpeedMultiplier:   e.speedMultiplier,
-		TickIntervalMS:    e.tickInterval.Milliseconds(),
-		ActiveScenario:    e.activeScenario,
-		PRNGSeed:          e.prngSeed,
-		TickSequence:      e.tickSequence,
-		LogicalTime:       e.logicalTime,
-		ActiveInstruments: len(e.instruments),
+	return e.snapshotLocked()
+}
+
+// Sessions returns a snapshot of the current exchange session states keyed by exchange ID.
+func (e *Engine) Sessions() map[string]string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[string]string, len(e.sessions))
+	for k, v := range e.sessions {
+		out[k] = v
 	}
+	return out
 }
 
 // Generation returns the monotonically increasing reset generation counter.
@@ -178,7 +204,7 @@ func (e *Engine) Start(parent context.Context) StatusSnapshot {
 	done := make(chan struct{})
 	e.cancelLoop = cancel
 	e.loopDone = done
-	interval := e.tickInterval
+	interval := effectiveWallInterval(e.tickInterval, e.speedMultiplier)
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
 
@@ -229,15 +255,20 @@ func (e *Engine) Resume(parent context.Context) StatusSnapshot {
 	return e.StatusSnapshot()
 }
 
-// SetSpeed updates the simulation logical clock multiplier.
+// SetSpeed updates the simulation logical clock multiplier and immediately re-paces the tick loop.
 func (e *Engine) SetSpeed(multiplier float64) (StatusSnapshot, error) {
 	if multiplier <= 0 || multiplier > 1000 {
 		return StatusSnapshot{}, fmt.Errorf("speed_multiplier must be in (0, 1000], got %v", multiplier)
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.speedMultiplier = multiplier
-	return e.snapshotLocked(), nil
+	snap := e.snapshotLocked()
+	e.mu.Unlock()
+	select {
+	case e.speedCh <- struct{}{}:
+	default:
+	}
+	return snap, nil
 }
 
 // SetScenario switches the active market scenario and emits a ScenarioChange event.
@@ -320,6 +351,13 @@ func (e *Engine) Reset(newSeed int64) StatusSnapshot {
 	clear(e.latestQuotes)
 	clear(e.latestBooks)
 	e.candles.reset()
+	for exID, ex := range e.exchanges {
+		state, err := EvaluateSessionState(ex, e.logicalTime)
+		if err != nil {
+			state = "OPEN"
+		}
+		e.sessions[exID] = state
+	}
 	for id, spec := range e.specs {
 		spec.InitialPriceMinor = spec.BasePriceMinor
 		e.specs[id] = spec
@@ -329,6 +367,10 @@ func (e *Engine) Reset(newSeed int64) StatusSnapshot {
 	drainScenarios(e.scenarioEvents)
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
+	select {
+	case e.speedCh <- struct{}{}:
+	default:
+	}
 	return snap
 }
 
@@ -381,7 +423,8 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 	e.tickSequence++
 	seq := e.tickSequence
 	gen := e.generation
-	dtSec := e.tickInterval.Seconds() * e.speedMultiplier
+	wallInterval := effectiveWallInterval(e.tickInterval, e.speedMultiplier)
+	dtSec := wallInterval.Seconds() * e.speedMultiplier
 	e.logicalTime = e.logicalTime.Add(time.Duration(dtSec * float64(time.Second)))
 	logicalTime := e.logicalTime
 	scenCode := e.activeScenario
@@ -512,6 +555,11 @@ func (e *Engine) runLoop(ctx context.Context, interval time.Duration, done chan 
 		select {
 		case <-ctx.Done():
 			return
+		case <-e.speedCh:
+			e.mu.RLock()
+			next := effectiveWallInterval(e.tickInterval, e.speedMultiplier)
+			e.mu.RUnlock()
+			ticker.Reset(next)
 		case <-ticker.C:
 			e.mu.RLock()
 			paused := e.status != StatusRunning
@@ -538,7 +586,7 @@ func (e *Engine) snapshotLocked() StatusSnapshot {
 	return StatusSnapshot{
 		Status:            e.status,
 		SpeedMultiplier:   e.speedMultiplier,
-		TickIntervalMS:    e.tickInterval.Milliseconds(),
+		TickIntervalMS:    effectiveWallInterval(e.tickInterval, e.speedMultiplier).Milliseconds(),
 		ActiveScenario:    e.activeScenario,
 		PRNGSeed:          e.prngSeed,
 		TickSequence:      e.tickSequence,

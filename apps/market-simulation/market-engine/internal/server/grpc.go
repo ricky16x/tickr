@@ -134,6 +134,7 @@ func (s *ControlGRPCServer) ResetSimulation(ctx context.Context, req *marketv1.R
 		if err != nil {
 			return nil, apperrors.ToGRPCError(err)
 		}
+		_ = s.store.SyncSessions(ctx, s.engine.Sessions(), snap.LogicalTime)
 		_ = s.store.RecordEvent(ctx, "SIMULATION_RESET", "ALL", "", "admin", snap, snap.LogicalTime)
 		return toProtoStatus(snap), nil
 	}

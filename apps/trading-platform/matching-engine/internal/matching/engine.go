@@ -863,12 +863,82 @@ func (e *InstrumentEngine) handlePriceTick(cmd Command, now time.Time) CommandRe
 func (e *InstrumentEngine) handleSyntheticBook(cmd Command, now time.Time) CommandResult {
 	e.lastSeq++
 	e.book.UpdateSynthetic(cmd.SynBids, cmd.SynAsks)
-	return CommandResult{
+	res := CommandResult{
 		CommandID:      cmd.CommandID,
 		CommandType:    cmd.Type,
 		SequenceNumber: e.lastSeq,
 		Accepted:       true,
 		ProcessedAt:    now,
+	}
+	e.matchRestingAgainstSynthetic(&res, cmd.CommandID, now)
+	return res
+}
+
+func (e *InstrumentEngine) matchRestingAgainstSynthetic(res *CommandResult, cmdID string, now time.Time) {
+	e.matchRestingSideWithSynthetic(
+		orderbook.SideBuy,
+		orderbook.SideAskSyn,
+		LiquiditySyntheticAsk,
+		orderbook.SideSell,
+		func(restingPx, synPx int64) bool { return restingPx >= synPx },
+		res, cmdID, now,
+	)
+	e.matchRestingSideWithSynthetic(
+		orderbook.SideSell,
+		orderbook.SideBidSyn,
+		LiquiditySyntheticBid,
+		orderbook.SideBuy,
+		func(restingPx, synPx int64) bool { return restingPx <= synPx },
+		res, cmdID, now,
+	)
+}
+
+func (e *InstrumentEngine) matchRestingSideWithSynthetic(
+	userSide, synSide, synRole, aggressorSide string,
+	crosses func(restingPx, synPx int64) bool,
+	res *CommandResult, cmdID string, now time.Time,
+) {
+	for {
+		ord, ok := e.book.BestResting(userSide)
+		if !ok {
+			return
+		}
+		if ord.ExpiresAt != nil && !ord.ExpiresAt.IsZero() && !ord.ExpiresAt.After(now) {
+			if removed, removedOk := e.book.Cancel(ord.OrderID); removedOk {
+				upd := orderUpdateFromOrder(removed, StatusExpired, "time-in-force expired")
+				res.OrderUpdates = append(res.OrderUpdates, upd)
+				e.appendEvent(res, cmdID, removed.OrderID, EventOrderExpired, upd, now)
+			}
+			continue
+		}
+		syn, synOk := e.book.BestSynthetic(synSide)
+		if !synOk || !crosses(ord.PriceMinor, syn.PriceMinor) {
+			return
+		}
+		fillQty := min(ord.RemainingQuantity, syn.Quantity)
+		execPrice := ord.PriceMinor
+		e.book.ConsumeSynthetic(synSide, 0, fillQty)
+		updatedOrd, consumed := e.book.ConsumeRestingFill(ord.OrderID, fillQty)
+		if !consumed {
+			return
+		}
+		e.matchSeq++
+		mSeq := e.matchSeq
+		tradeID := fmt.Sprintf("trd-%s-%d", e.instrumentID, mSeq)
+		tr := e.buildSyntheticTrade(tradeID, mSeq, execPrice, fillQty, updatedOrd, synRole, now)
+		tr.AggressorSide = aggressorSide
+		res.Trades = append(res.Trades, tr)
+		e.appendEvent(res, cmdID, updatedOrd.OrderID, EventTradeExecuted, tr, now)
+
+		makerStatus := StatusPartiallyFilled
+		makerEvent := EventOrderPartiallyFilled
+		if updatedOrd.RemainingQuantity == 0 {
+			makerStatus = StatusFilled
+			makerEvent = EventOrderFilled
+		}
+		upd := orderUpdateFromOrder(updatedOrd, makerStatus, "")
+		res.OrderUpdates = append(res.OrderUpdates, upd)
+		e.appendEvent(res, cmdID, updatedOrd.OrderID, makerEvent, upd, now)
 	}
 }
 

@@ -5,7 +5,7 @@ import { api, newIdempotencyKey } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useFetch, useHotkey, useQuote } from "@/lib/hooks";
 import { CURRENCY_SYMBOL, formatMinor, notionalMinor, parseDecimalToMinor } from "@/lib/money";
-import { useToast } from "@/components/ui";
+import { ActionButton, useToast } from "@/components/ui";
 
 const TYPES: readonly OrderType[] = ["MARKET", "LIMIT", "STOP_MARKET", "STOP_LIMIT"];
 const TIFS: readonly TimeInForce[] = ["DAY", "GTC", "IOC"];
@@ -338,9 +338,9 @@ export default function OrderTicket({
           {account ? `${CURRENCY_SYMBOL[cur] ?? ""}${account.available.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}` : accessToken ? "…" : "sign in"}
         </dd>
       </dl>
-      <button className={`btn !h-8 ${side === "BUY" ? "btn-buy" : "btn-sell"}`} disabled={pending || !instrument} type="submit">
+      <ActionButton className="!h-8" variant={side === "BUY" ? "buy" : "sell"} loading={pending} disabled={!instrument} type="submit">
         {pending ? "Submitting…" : `${side} ${instrument?.symbol ?? ""}`}
-      </button>
+      </ActionButton>
     </form>
   );
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -104,10 +105,14 @@ func run() int {
 	persisted.Config.WorkerCount = 4
 	persisted.Config.OutboundQueueSize = 128
 	persisted.Config.BookDepth = 5
+	persisted.Config.EnforceSessions = envBoolDefault("MARKET_ENFORCE_SESSIONS", true)
 	engine, err := sim.NewEngine(persisted.Config, persisted.Exchanges, persisted.Instruments)
 	if err != nil {
 		log.Error("failed creating market simulation engine", "error", err)
 		return 1
+	}
+	if err := st.SyncSessions(rootCtx, engine.Sessions(), engine.StatusSnapshot().LogicalTime); err != nil {
+		log.Warn("failed syncing initial market sessions", "error", err)
 	}
 
 	reg := metrics.NewRegistry(cfg.ServiceName)
@@ -181,4 +186,18 @@ func run() int {
 	rootCancel()
 	pumpWG.Wait()
 	return 0
+}
+
+func envBoolDefault(key string, def bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch v {
+	case "":
+		return def
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return def
+	}
 }

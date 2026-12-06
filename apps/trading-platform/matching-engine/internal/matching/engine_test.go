@@ -461,3 +461,63 @@ func TestModifyValidationExpiredSelfCrossAndPriceTickFlag(t *testing.T) {
 		t.Fatalf("expected bid to accept when resting self ask is expired, got %+v", bidSameUser)
 	}
 }
+
+func TestRestingBuyAndSellLimitsMatchWhenSyntheticBookCrosses(t *testing.T) {
+	eng := matching.NewInstrumentEngine("NSE-SIM:RELIANCE", "NSE-SIM", "RELIANCE", "INR")
+	now := time.Now().UTC()
+
+	// Initial market around 2950.00 -> rest BUY LIMIT at 2940.00 (user 1) and SELL LIMIT at 2960.00 (user 2).
+	eng.ApplyCommand(matching.Command{
+		CommandID: "syn-0", Type: matching.CmdSyntheticBook, InstrumentID: "NSE-SIM:RELIANCE", Now: now,
+		SynBids: []orderbook.SyntheticLevel{{PriceMinor: 294900, Quantity: 100}},
+		SynAsks: []orderbook.SyntheticLevel{{PriceMinor: 295100, Quantity: 100}},
+	})
+	bRes := eng.ApplyCommand(matching.Command{
+		CommandID: "rest-buy", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "buy-lim-1", UserID: "u1", AccountID: "a1", ReservationID: "rb-1",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 10, PriceMinor: 294000, Now: now,
+	})
+	sRes := eng.ApplyCommand(matching.Command{
+		CommandID: "rest-sell", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "sell-lim-1", UserID: "u2", AccountID: "a2", ReservationID: "rs-1",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 15, PriceMinor: 296000, Now: now,
+	})
+	if bRes.OrderStatus != matching.StatusOpen || sRes.OrderStatus != matching.StatusOpen {
+		t.Fatalf("expected both resting orders OPEN, got buy=%s sell=%s", bRes.OrderStatus, sRes.OrderStatus)
+	}
+
+	// Synthetic book rallies up to 3600.00 -> resting SELL LIMIT at 2960.00 MUST fill immediately!
+	rallyRes := eng.ApplyCommand(matching.Command{
+		CommandID: "syn-rally", Type: matching.CmdSyntheticBook, InstrumentID: "NSE-SIM:RELIANCE", Now: now.Add(time.Second),
+		SynBids: []orderbook.SyntheticLevel{{PriceMinor: 359900, Quantity: 100}},
+		SynAsks: []orderbook.SyntheticLevel{{PriceMinor: 360100, Quantity: 100}},
+	})
+	if len(rallyRes.Trades) != 1 || rallyRes.Trades[0].SellOrderID != "sell-lim-1" || rallyRes.Trades[0].Quantity != 15 || rallyRes.Trades[0].PriceMinor != 296000 {
+		t.Fatalf("expected resting SELL LIMIT fill at 296000 qty=15, got %+v", rallyRes.Trades)
+	}
+	if len(rallyRes.OrderUpdates) != 1 || rallyRes.OrderUpdates[0].Status != matching.StatusFilled {
+		t.Fatalf("expected SELL LIMIT order FILLED update, got %+v", rallyRes.OrderUpdates)
+	}
+	if _, stillResting := eng.Book().Lookup("sell-lim-1"); stillResting {
+		t.Fatal("expected sell-lim-1 removed from resting book after fill")
+	}
+
+	// Synthetic book drops down to 2930.00 -> resting BUY LIMIT at 2940.00 MUST fill immediately!
+	dropRes := eng.ApplyCommand(matching.Command{
+		CommandID: "syn-drop", Type: matching.CmdSyntheticBook, InstrumentID: "NSE-SIM:RELIANCE", Now: now.Add(2 * time.Second),
+		SynBids: []orderbook.SyntheticLevel{{PriceMinor: 292900, Quantity: 100}},
+		SynAsks: []orderbook.SyntheticLevel{{PriceMinor: 293100, Quantity: 100}},
+	})
+	if len(dropRes.Trades) != 1 || dropRes.Trades[0].BuyOrderID != "buy-lim-1" || dropRes.Trades[0].Quantity != 10 || dropRes.Trades[0].PriceMinor != 294000 {
+		t.Fatalf("expected resting BUY LIMIT fill at 294000 qty=10, got %+v", dropRes.Trades)
+	}
+	if len(dropRes.OrderUpdates) != 1 || dropRes.OrderUpdates[0].Status != matching.StatusFilled {
+		t.Fatalf("expected BUY LIMIT order FILLED update, got %+v", dropRes.OrderUpdates)
+	}
+	if _, stillResting := eng.Book().Lookup("buy-lim-1"); stillResting {
+		t.Fatal("expected buy-lim-1 removed from resting book after fill")
+	}
+	assertInvariants(t, eng)
+}

@@ -68,6 +68,12 @@ func (l *adminAuthLimiter) isBlocked(key string, now time.Time) bool {
 	return e.count >= l.max
 }
 
+func (l *adminAuthLimiter) reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.entries, key)
+}
+
 const maxLimiterEntries = 10000
 
 func (l *adminAuthLimiter) recordFailure(key string, now time.Time) {
@@ -131,6 +137,7 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 
 			if apiKey := strings.TrimSpace(r.Header.Get("X-Admin-API-Key")); apiKey != "" && cfg.APIKey != "" {
 				if subtle.ConstantTimeCompare([]byte(apiKey), []byte(cfg.APIKey)) == 1 {
+					limiter.reset(ip)
 					ctx := context.WithValue(r.Context(), actorIDKey, "api-key-admin")
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
@@ -141,6 +148,12 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 			}
 
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+			if authHeader == "" {
+				// Empty credentials (e.g. unauthenticated browser status polls before key entry)
+				// must return 401 without exhausting the proxy IP's brute-force budget.
+				writeAuthErr(w, http.StatusUnauthorized, "missing bearer token or admin api key")
+				return
+			}
 			if !strings.HasPrefix(authHeader, "Bearer ") {
 				limiter.recordFailure(ip, now)
 				writeAuthErr(w, http.StatusUnauthorized, "missing bearer token or admin api key")
@@ -164,6 +177,7 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 				return
 			}
 
+			limiter.reset(ip)
 			actor := claims.Sub
 			if actor == "" {
 				actor = "jwt-admin"

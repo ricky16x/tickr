@@ -3,9 +3,9 @@ import { useMemo, useState } from "react";
 import type { ReconciliationReport } from "@/types";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { useFetch, useReloadOnEvents } from "@/lib/hooks";
+import { useFetch, useLiveAccountsSummary, useLivePositions, useReloadOnEvents } from "@/lib/hooks";
 import { CURRENCY_SYMBOL, formatDecimal, toBigInt } from "@/lib/money";
-import { Async, DataTable, ErrorState, Pane, Pnl, RequireAuthNotice, Seg, Toast, fmtTime, statusBadge, useToast } from "@/components/ui";
+import { ActionButton, Async, DataTable, ErrorState, Pane, Pnl, RequireAuthNotice, Seg, Toast, fmtTime, statusBadge, useToast } from "@/components/ui";
 import EquityCurve from "@/features/portfolio/EquityCurve";
 
 export default function PortfolioPage() {
@@ -16,16 +16,19 @@ export default function PortfolioPage() {
   const [recon, setRecon] = useState<ReconciliationReport | null>(null);
   const [busy, setBusy] = useState<"snap" | "recon" | null>(null);
 
-  const summary = useFetch((s) => api.portfolioSummary(s), [accessToken], { enabled: en });
-  const positions = useFetch((s) => api.positions(s), [accessToken], { enabled: en });
-  const trades = useFetch((s) => api.trades({ limit: 100 }, s), [accessToken], { enabled: en });
-  const perf = useFetch((s) => api.performance({ currency, limit: 500 }, s), [accessToken, currency], { enabled: en });
+  const summary = useFetch((s) => api.portfolioSummary(s), [accessToken], { enabled: en, refreshMs: 2500 });
+  const positions = useFetch((s) => api.positions(s), [accessToken], { enabled: en, refreshMs: 2500 });
+  const trades = useFetch((s) => api.trades({ limit: 100 }, s), [accessToken], { enabled: en, refreshMs: 3000 });
+  const perf = useFetch((s) => api.performance({ currency, limit: 500 }, s), [accessToken, currency], { enabled: en, refreshMs: 10000 });
   const reloadAll = () => [summary, positions, trades].forEach((q) => q.reload());
   useReloadOnEvents("portfolio", reloadAll);
+  useReloadOnEvents("orders", reloadAll);
 
-  const acct = summary.data?.accounts?.find((a) => a.currency === currency);
+  const liveAllPositions = useLivePositions(positions.data?.positions);
+  const liveAccounts = useLiveAccountsSummary(summary.data?.accounts, liveAllPositions);
+  const acct = liveAccounts.find((a) => a.currency === currency);
   const sym = CURRENCY_SYMBOL[currency] ?? "";
-  const posRows = useMemo(() => (positions.data?.positions ?? []).filter((p) => p.currency === currency), [positions.data, currency]);
+  const posRows = useMemo(() => liveAllPositions.filter((p) => p.currency === currency), [liveAllPositions, currency]);
   const tradeRows = useMemo(() => (trades.data?.trades ?? []).filter((t) => t.currency === currency), [trades.data, currency]);
 
   async function run(kind: "snap" | "recon") {
@@ -53,12 +56,16 @@ export default function PortfolioPage() {
     <div className="flex min-h-full flex-col gap-px bg-line">
       <div className="flex flex-wrap items-center gap-2 bg-surface px-2 py-1">
         <Seg label="Currency" options={["INR", "USD"] as const} value={currency} onChange={setCurrency} />
-        <button type="button" className="btn" disabled={!!busy} onClick={() => void run("snap")}>
+        <ActionButton type="button" variant="primary" loading={busy === "snap"} disabled={!!busy} onClick={() => void run("snap")}>
           {busy === "snap" ? "Capturing…" : "Capture snapshot"}
-        </button>
-        <button type="button" className="btn" disabled={!!busy} onClick={() => void run("recon")}>
+        </ActionButton>
+        <ActionButton type="button" loading={busy === "recon"} disabled={!!busy} onClick={() => void run("recon")}>
           {busy === "recon" ? "Reconciling…" : "Reconcile"}
-        </button>
+        </ActionButton>
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-up">
+          <span className="inline-block h-1.5 w-1.5 bg-up dot-live" aria-hidden="true" />
+          Live mark-to-market
+        </span>
         <div className="ml-auto">
           <Toast toast={toast} />
         </div>

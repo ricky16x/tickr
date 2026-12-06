@@ -1,7 +1,45 @@
 "use client";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import type { FetchState } from "@/lib/hooks";
 import { formatDecimal, signOf } from "@/lib/money";
+
+export function Spinner({ className = "h-3 w-3" }: { className?: string }) {
+  return (
+    <svg className={`animate-spin ${className}`} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
+      <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function ActionButton({
+  variant = "default",
+  loading = false,
+  className = "",
+  disabled,
+  children,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: "default" | "primary" | "buy" | "sell" | "chip";
+  loading?: boolean;
+}) {
+  const v =
+    variant === "primary"
+      ? "btn-primary"
+      : variant === "buy"
+        ? "btn-buy"
+        : variant === "sell"
+          ? "btn-sell"
+          : variant === "chip"
+            ? "btn-chip"
+            : "";
+  return (
+    <button className={`btn ${v} ${className}`.trim()} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
+      {loading && <Spinner />}
+      {children}
+    </button>
+  );
+}
 
 export function Pane({
   title,
@@ -33,8 +71,9 @@ export function Pane({
 
 export function Loading({ label = "Loading…" }: { label?: string }) {
   return (
-    <div role="status" className="p-3 text-fg-faint">
-      {label}
+    <div role="status" className="flex items-center gap-2 p-3 text-fg-faint">
+      <Spinner />
+      <span>{label}</span>
     </div>
   );
 }
@@ -82,9 +121,9 @@ export interface ToastMessage {
 
 export function Toast({ toast }: { toast: ToastMessage | null }) {
   if (!toast) return null;
-  const cls = toast.kind === "error" ? "text-down" : "text-up";
+  const cls = toast.kind === "error" ? "text-down border-[#6b2c29]" : "text-up border-[#1d5a40]";
   return (
-    <div role="status" aria-live="polite" className={`px-2 py-1 border border-line bg-canvas ${cls}`}>
+    <div role="status" aria-live="polite" className={`toast-anim px-2.5 py-1 border bg-canvas ${cls}`}>
       {toast.text}
     </div>
   );
@@ -291,6 +330,57 @@ export function fmtTime(iso: string | number | Date | null | undefined, { date =
   if (Number.isNaN(d.getTime())) return String(iso);
   const t = d.toISOString().slice(11, 19);
   return date ? `${d.toISOString().slice(0, 10)} ${t}` : t;
+}
+
+export function MarketClocks({ logicalTime, compact = false }: { logicalTime?: string | null; compact?: boolean }) {
+  const [mounted, setMounted] = useState(false);
+  const [tickNow, setTickNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    setMounted(true);
+    const id = setInterval(() => setTickNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  if (!mounted && !logicalTime) return null;
+  const d = logicalTime ? new Date(logicalTime) : new Date(tickNow);
+  if (Number.isNaN(d.getTime())) return null;
+
+  const fmtIn = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(d);
+  const fmtUsParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZoneName: "short",
+  }).formatToParts(d);
+  const usTime = fmtUsParts
+    .filter((p) => p.type === "hour" || p.type === "minute" || p.type === "second" || p.type === "literal")
+    .map((p) => p.value)
+    .join("")
+    .replace(/,\s*$/, "");
+  const usTz = fmtUsParts.find((p) => p.type === "timeZoneName")?.value ?? "ET";
+
+  return (
+    <span className={`inline-flex items-center ${compact ? "gap-2 text-[11px]" : "gap-3 text-[11.5px]"} whitespace-nowrap`} title={logicalTime ? `Simulation clock (${logicalTime})` : "Wall clock"}>
+      <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">IN</span>
+        <span className="num text-fg">{fmtIn}</span>
+        <span className="text-[10px] text-fg-faint">IST</span>
+      </span>
+      <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">US</span>
+        <span className="num text-fg">{usTime}</span>
+        <span className="text-[10px] text-fg-faint">{usTz}</span>
+      </span>
+    </span>
+  );
 }
 
 export function statusBadge(s: string) {

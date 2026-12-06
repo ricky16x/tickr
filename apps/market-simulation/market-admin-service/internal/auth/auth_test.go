@@ -76,6 +76,27 @@ func TestAdminAuthMiddleware(t *testing.T) {
 		t.Fatalf("expected 200 with valid api key, got %d", rec.Code)
 	}
 
+	// Missing credentials return 401 and must not lock out the proxy IP
+	for i := 0; i < 15; i++ {
+		noCredReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		noCredReq.RemoteAddr = "198.51.100.88:4444"
+		noCredRec := httptest.NewRecorder()
+		protected.ServeHTTP(noCredRec, noCredReq)
+		if noCredRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for empty credentials attempt %d, got %d", i, noCredRec.Code)
+		}
+	}
+
+	// Valid API key after missing-cred requests succeeds immediately and clears limiter state
+	goodAfterEmpty := httptest.NewRequest(http.MethodGet, "/", nil)
+	goodAfterEmpty.RemoteAddr = "198.51.100.88:4444"
+	goodAfterEmpty.Header.Set("X-Admin-API-Key", apiKey)
+	goodRec := httptest.NewRecorder()
+	protected.ServeHTTP(goodRec, goodAfterEmpty)
+	if goodRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 after empty-credential requests, got %d", goodRec.Code)
+	}
+
 	// Repeated bad API keys from the same IP are throttled with 429
 	for i := 0; i < 11; i++ {
 		badReq := httptest.NewRequest(http.MethodGet, "/", nil)
