@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -672,7 +673,7 @@ func TestSubmitOrderRetryOnRejectedOrderSkipsRiskAndReserve(t *testing.T) {
 		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeLimit,
 		TimeInForce: domain.TIFDay, Quantity: 2, LimitPriceMinor: 5000, IdempotencyKey: "k-rej-retry",
 	}
-	ordID := domain.DeterministicOrderID(in.UserID, in.IdempotencyKey)
+	ordID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("tickr:order:"+in.UserID+":"+in.IdempotencyKey)).String()
 	st.orders[ordID] = domain.Order{
 		ID: ordID, UserID: in.UserID, Status: domain.StatusRejected, RejectionReason: "market closed",
 	}
