@@ -20,6 +20,7 @@ const (
 	CodeConflict        Code = "CONFLICT"
 	CodeUnauthorized    Code = "UNAUTHORIZED"
 	CodeForbidden       Code = "FORBIDDEN"
+	CodeRateLimited     Code = "RATE_LIMITED"
 	CodeUnavailable     Code = "UNAVAILABLE"
 	CodeInternal        Code = "INTERNAL"
 )
@@ -67,6 +68,8 @@ func (e *AppError) HTTPStatus() int {
 		return http.StatusUnauthorized
 	case CodeForbidden:
 		return http.StatusForbidden
+	case CodeRateLimited:
+		return http.StatusTooManyRequests
 	case CodeUnavailable:
 		return http.StatusServiceUnavailable
 	default:
@@ -89,6 +92,8 @@ func (e *AppError) GRPCCode() codes.Code {
 		return codes.Unauthenticated
 	case CodeForbidden:
 		return codes.PermissionDenied
+	case CodeRateLimited:
+		return codes.ResourceExhausted
 	case CodeUnavailable:
 		return codes.Unavailable
 	default:
@@ -105,7 +110,7 @@ func ToGRPCError(err error) error {
 	if errors.As(err, &appErr) {
 		return status.Error(appErr.GRPCCode(), appErr.Message)
 	}
-	return status.Error(codes.Internal, err.Error())
+	return status.Error(codes.Internal, "internal error")
 }
 
 // HTTPStatusFromError extracts the HTTP status code for err, defaulting to 500.

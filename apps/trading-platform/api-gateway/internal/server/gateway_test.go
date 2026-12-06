@@ -162,15 +162,27 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 		t.Fatalf("unexpected decimal balance payload: %+v", balPayload)
 	}
 
-	// 4. Protected WS channel denied for unauthenticated client, allowed with valid JWT
+	// 4. Protected WS channel denied for unauthenticated client, raw ?token= rejected, allowed with ticket / Bearer header
 	gwSrv := httptest.NewServer(h)
 	defer gwSrv.Close()
 	wsURL := "ws" + strings.TrimPrefix(gwSrv.URL, "http") + "/ws/v1/market"
 
-	// Invalid token rejected at HTTP upgrade
-	_, badHTTPResp, badErr := websocket.DefaultDialer.Dial(wsURL+"?token=invalid.jwt.token", nil)
+	// Raw ?token= query JWT must be rejected cleanly so tokens never hit access logs.
+	_, badHTTPResp, badErr := websocket.DefaultDialer.Dial(wsURL+"?token="+tok, nil)
 	if badErr == nil || badHTTPResp == nil || badHTTPResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on invalid WS JWT, got resp=%v err=%v", badHTTPResp, badErr)
+		t.Fatalf("expected 401 when passing raw ?token= in WS URL, got resp=%v err=%v", badHTTPResp, badErr)
+	}
+	// Invalid Bearer token rejected at HTTP upgrade
+	badHdr := http.Header{"Authorization": []string{"Bearer invalid.jwt.token"}}
+	_, badHdrResp, badHdrErr := websocket.DefaultDialer.Dial(wsURL, badHdr)
+	if badHdrErr == nil || badHdrResp == nil || badHdrResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on invalid WS Bearer JWT, got resp=%v err=%v", badHdrResp, badHdrErr)
+	}
+	// Cross-site Origin rejected by WebSocket CheckOrigin
+	evilHdr := http.Header{"Origin": []string{"https://evil.example.com"}}
+	_, evilResp, evilErr := websocket.DefaultDialer.Dial(wsURL, evilHdr)
+	if evilErr == nil || evilResp == nil || evilResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin WS dial, got resp=%v err=%v", evilResp, evilErr)
 	}
 
 	// Unauthenticated WS connects to public market, but subscribing to "account" returns UNAUTHORIZED
@@ -191,12 +203,36 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 		t.Fatalf("expected error event on unauthenticated protected channel, got %+v err=%v", errEv, err)
 	}
 
-	// Authenticated WS can subscribe to "account"
-	authConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token="+tok, nil)
+	// Authenticated WS via single-use /api/v1/ws/ticket can subscribe to "account"
+	issueTicket := func(accessTok string) string {
+		tReq, _ := http.NewRequest(http.MethodPost, gwSrv.URL+"/api/v1/ws/ticket", nil)
+		tReq.Header.Set("Authorization", "Bearer "+accessTok)
+		tResp, tErr := http.DefaultClient.Do(tReq)
+		if tErr != nil || tResp.StatusCode != http.StatusOK {
+			t.Fatalf("failed issuing WS ticket: resp=%v err=%v", tResp, tErr)
+		}
+		defer tResp.Body.Close()
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		_ = json.NewDecoder(tResp.Body).Decode(&out)
+		if out.Ticket == "" {
+			t.Fatal("empty WS ticket returned")
+		}
+		return out.Ticket
+	}
+
+	authTicket := issueTicket(tok)
+	authConn, _, err := websocket.DefaultDialer.Dial(wsURL+"?ticket="+authTicket, nil)
 	if err != nil {
 		t.Fatalf("auth WS dial: %v", err)
 	}
 	defer authConn.Close()
+	// Reusing the same single-use ticket must be rejected.
+	_, reuseResp, reuseErr := websocket.DefaultDialer.Dial(wsURL+"?ticket="+authTicket, nil)
+	if reuseErr == nil || reuseResp == nil || reuseResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 reusing one-time WS ticket, got resp=%v err=%v", reuseResp, reuseErr)
+	}
 	_ = authConn.ReadJSON(&ack)
 	if err := authConn.WriteJSON(ws.ClientCommand{Action: "subscribe", Channels: []string{ws.ChannelAccount}}); err != nil {
 		t.Fatalf("auth write subscribe account: %v", err)
@@ -228,13 +264,13 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 		t.Fatalf("expected 401 on anonymous /ws/v1/orders, got resp=%v err=%v", ordWSResp, ordWSErr)
 	}
 	tokOther, _, _ := tm.IssueAccessToken("user-other-99", "other@tickr.dev", []string{"USER"})
-	ordConnA, _, err := websocket.DefaultDialer.Dial(ordersWSURL+"?token="+tok, nil)
+	ordConnA, _, err := websocket.DefaultDialer.Dial(ordersWSURL+"?ticket="+issueTicket(tok), nil)
 	if err != nil {
 		t.Fatalf("dial ordConnA: %v", err)
 	}
 	defer ordConnA.Close()
 	_ = ordConnA.ReadJSON(&ack)
-	ordConnB, _, err := websocket.DefaultDialer.Dial(ordersWSURL+"?token="+tokOther, nil)
+	ordConnB, _, err := websocket.DefaultDialer.Dial(ordersWSURL, http.Header{"Authorization": []string{"Bearer " + tokOther}})
 	if err != nil {
 		t.Fatalf("dial ordConnB: %v", err)
 	}

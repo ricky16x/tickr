@@ -268,3 +268,30 @@ func TestUserHTTPAuthLifecycleRBACAndAntiEnumeration(t *testing.T) {
 		t.Fatalf("gRPC VerifyAccessToken failed: %+v err=%v", vResp, err)
 	}
 }
+
+func TestUserRegisterRateLimit429AndUntrustedXFFIgnored(t *testing.T) {
+	st := newMemUserStore()
+	tm, _ := pkgauth.NewTokenManager("tickr-unit-test-secret-minimum-32ch", 15*time.Minute)
+	h := server.NewHTTPHandler(server.Config{
+		Store:          st,
+		Tokens:         tm,
+		Limiter:        auth.NewRateLimiter(nil),
+		RefreshTTL:     time.Hour,
+		LoginRateLimit: 2,
+	})
+
+	// Untrusted public RemoteAddr sending varying spoofed X-Forwarded-For headers must still be rate limited on 3rd attempt.
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(`{"email":"bad-payload"`))
+		req.RemoteAddr = "203.0.113.10:50000"
+		req.Header.Set("X-Forwarded-For", "198.51.100."+string(rune('1'+i)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if i < 2 && rec.Code != http.StatusBadRequest {
+			t.Fatalf("attempt %d expected 400 invalid JSON, got %d", i, rec.Code)
+		}
+		if i == 2 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("attempt 2 expected 429 Too Many Requests, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+}

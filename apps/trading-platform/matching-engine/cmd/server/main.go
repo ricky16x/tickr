@@ -19,6 +19,7 @@ import (
 	"tickr/pkg/tracing"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
 	"google.golang.org/grpc"
+	pkgauth "tickr/pkg/auth"
 )
 
 const serviceName = "matching-engine"
@@ -99,6 +100,9 @@ func run() int {
 	log.Info("matching-engine recovered instruments", "count", len(recovered))
 
 	var bgWG sync.WaitGroup
+	bgWG.Go(func() {
+		store.RunRetentionPruner(rootCtx, 5*time.Minute, log)
+	})
 	var producer *kafka.Producer
 	if len(cfg.KafkaBrokers) > 0 {
 		p, pErr := kafka.NewProducer(kafka.ProducerConfig{
@@ -147,7 +151,12 @@ func run() int {
 	mux := probe.Handler()
 	mux.Handle("GET /metrics", reg.Handler())
 
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	matchingv1.RegisterMatchingServiceServer(grpcSrv, transport.NewGRPCServer(mgr))
 
 	exitCode := 0

@@ -10,6 +10,7 @@ import (
 	"tickr/apps/trading-platform/matching-engine/internal/actors"
 	"tickr/apps/trading-platform/matching-engine/internal/matching"
 	"tickr/apps/trading-platform/matching-engine/internal/orderbook"
+	pkgauth "tickr/pkg/auth"
 	apperrors "tickr/pkg/errors"
 	commonv1 "tickr/shared/gen/go/common/v1"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
@@ -51,6 +52,9 @@ func (s *GRPCServer) EnqueueCommand(ctx context.Context, req *matchingv1.Enqueue
 	if instID == "" {
 		return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeInvalidArgument, "exchange_id and symbol are required"))
 	}
+	if callerUID := pkgauth.VerifiedUserFromIncomingContext(ctx); callerUID != "" && strings.TrimSpace(req.GetUserId()) != callerUID {
+		return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeForbidden, "verified caller user_id mismatch"))
+	}
 
 	cmdType := ""
 	switch req.GetCommandType() {
@@ -89,6 +93,7 @@ func (s *GRPCServer) EnqueueCommand(ctx context.Context, req *matchingv1.Enqueue
 		Quantity:       req.GetQuantity(),
 		PriceMinor:     req.GetPrice().GetMinorUnits(),
 		StopPriceMinor: req.GetStopPrice().GetMinorUnits(),
+		MaxPriceMinor:  req.GetMaxPrice().GetMinorUnits(),
 		ReservationID:  req.GetReservationId(),
 		CorrelationID:  req.GetCorrelationId(),
 		ExpiresAt:      exp,
@@ -101,16 +106,48 @@ func (s *GRPCServer) EnqueueCommand(ctx context.Context, req *matchingv1.Enqueue
 	}
 
 	return &matchingv1.EnqueueCommandResponse{
-		CommandId:         res.CommandID,
-		Accepted:          res.Accepted,
-		EnqueuedAt:        timestamppb.New(res.ProcessedAt),
-		OrderStatus:       res.OrderStatus,
-		FilledQuantity:    res.FilledQuantity,
-		RemainingQuantity: res.RemainingQuantity,
-		AvgFillPrice:      &commonv1.Money{Currency: cur, MinorUnits: res.AvgFillPriceMinor, Scale: 2},
-		Trades:            toProtoTrades(res.Trades),
-		RejectionReason:   res.RejectionReason,
-		Duplicate:         res.Duplicate,
+		CommandId:               res.CommandID,
+		Accepted:                res.Accepted,
+		EnqueuedAt:              timestamppb.New(res.ProcessedAt),
+		OrderStatus:             res.OrderStatus,
+		FilledQuantity:          res.FilledQuantity,
+		RemainingQuantity:       res.RemainingQuantity,
+		AvgFillPrice:            &commonv1.Money{Currency: cur, MinorUnits: res.AvgFillPriceMinor, Scale: 2},
+		Trades:                  toProtoTrades(res.Trades),
+		RejectionReason:         res.RejectionReason,
+		Duplicate:               res.Duplicate,
+		CumulativeNotionalMinor: res.CumulativeNotionalMinor,
+	}, nil
+}
+
+func (s *GRPCServer) GetCommandResult(ctx context.Context, req *matchingv1.GetCommandResultRequest) (*matchingv1.EnqueueCommandResponse, error) {
+	cmdID := strings.TrimSpace(req.GetCommandId())
+	if cmdID == "" {
+		return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeInvalidArgument, "command_id is required"))
+	}
+	res, found, err := s.mgr.LookupCommandResult(ctx, cmdID)
+	if err != nil {
+		return nil, apperrors.ToGRPCError(apperrors.Wrap(apperrors.CodeUnavailable, "lookup matching command", err))
+	}
+	if !found {
+		return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeNotFound, "command not found"))
+	}
+	cur := "INR"
+	if len(res.Trades) > 0 && res.Trades[0].Currency != "" {
+		cur = res.Trades[0].Currency
+	}
+	return &matchingv1.EnqueueCommandResponse{
+		CommandId:               res.CommandID,
+		Accepted:                res.Accepted,
+		EnqueuedAt:              timestamppb.New(res.ProcessedAt),
+		OrderStatus:             res.OrderStatus,
+		FilledQuantity:          res.FilledQuantity,
+		RemainingQuantity:       res.RemainingQuantity,
+		AvgFillPrice:            &commonv1.Money{Currency: cur, MinorUnits: res.AvgFillPriceMinor, Scale: 2},
+		Trades:                  toProtoTrades(res.Trades),
+		RejectionReason:         res.RejectionReason,
+		Duplicate:               true,
+		CumulativeNotionalMinor: res.CumulativeNotionalMinor,
 	}, nil
 }
 

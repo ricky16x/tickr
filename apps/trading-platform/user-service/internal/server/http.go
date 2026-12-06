@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -172,19 +173,19 @@ type authResponse struct {
 func (s *httpServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !s.cfg.Limiter.Allow(r.Context(), "register:ip:"+ip, s.cfg.LoginRateLimit, s.cfg.LoginRateWindow) {
-		writeError(w, apperrors.New(apperrors.CodeConflict, "too many registration attempts"))
+		s.writeError(w, r, apperrors.New(apperrors.CodeRateLimited, "too many registration attempts"))
 		return
 	}
 
 	var req registerRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		writeError(w, apperrors.New(apperrors.CodeInvalidArgument, "invalid JSON payload"))
+		s.writeError(w, r, apperrors.New(apperrors.CodeInvalidArgument, "invalid JSON payload"))
 		return
 	}
 
 	user, err := s.cfg.Store.RegisterUser(r.Context(), req.Email, req.DisplayName, req.Password)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 
@@ -194,14 +195,14 @@ func (s *httpServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 			if s.cfg.Logger != nil {
 				logger.FromContext(r.Context(), s.cfg.Logger).Error("failed to provision initial ledger accounts", "user_id", user.ID, "error", err)
 			}
-			writeError(w, apperrors.Wrap(apperrors.CodeUnavailable, "failed to provision simulated trading balances", err))
+			s.writeError(w, r, apperrors.Wrap(apperrors.CodeUnavailable, "failed to provision simulated trading balances", err))
 			return
 		}
 	}
 
 	resp, err := s.issueSession(r.Context(), user, r.UserAgent(), ip)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, resp)
@@ -211,7 +212,7 @@ func (s *httpServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	var req loginRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		writeError(w, apperrors.New(apperrors.CodeInvalidArgument, "invalid JSON payload"))
+		s.writeError(w, r, apperrors.New(apperrors.CodeInvalidArgument, "invalid JSON payload"))
 		return
 	}
 
@@ -229,13 +230,19 @@ func (s *httpServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.cfg.Store.AuthenticateUser(r.Context(), req.Email, req.Password)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
+	}
+
+	if s.cfg.Provisioner != nil {
+		if pErr := s.cfg.Provisioner.ProvisionInitialAccounts(r.Context(), user, requestIDFromContext(r.Context())); pErr != nil && s.cfg.Logger != nil {
+			logger.FromContext(r.Context(), s.cfg.Logger).Warn("idempotent ledger account check on login failed", "user_id", user.ID, "error", pErr)
+		}
 	}
 
 	resp, err := s.issueSession(r.Context(), user, r.UserAgent(), ip)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -244,7 +251,7 @@ func (s *httpServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 func (s *httpServer) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	var req refreshRequest
 	if err := decodeJSON(r.Body, &req); err != nil || strings.TrimSpace(req.RefreshToken) == "" {
-		writeError(w, apperrors.New(apperrors.CodeInvalidArgument, "refresh_token is required"))
+		s.writeError(w, r, apperrors.New(apperrors.CodeInvalidArgument, "refresh_token is required"))
 		return
 	}
 
@@ -262,7 +269,7 @@ func (s *httpServer) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	oldHash := auth.HashRefreshToken(req.RefreshToken)
 	newRaw, newHash, err := auth.GenerateRefreshToken()
 	if err != nil {
-		writeError(w, apperrors.Wrap(apperrors.CodeInternal, "generate refresh token", err))
+		s.writeError(w, r, apperrors.Wrap(apperrors.CodeInternal, "generate refresh token", err))
 		return
 	}
 
@@ -275,13 +282,13 @@ func (s *httpServer) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		ip,
 	)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 
 	accessTok, exp, err := s.cfg.Tokens.IssueAccessToken(user.ID, user.Email, user.Roles)
 	if err != nil {
-		writeError(w, apperrors.Wrap(apperrors.CodeInternal, "issue access token", err))
+		s.writeError(w, r, apperrors.Wrap(apperrors.CodeInternal, "issue access token", err))
 		return
 	}
 
@@ -297,7 +304,7 @@ func (s *httpServer) handleRefresh(w http.ResponseWriter, r *http.Request) {
 func (s *httpServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	var req logoutRequest
 	if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, apperrors.New(apperrors.CodeInvalidArgument, "invalid JSON payload"))
+		s.writeError(w, r, apperrors.New(apperrors.CodeInvalidArgument, "invalid JSON payload"))
 		return
 	}
 
@@ -310,11 +317,11 @@ func (s *httpServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	if req.AllSessions {
 		if authedUserID == "" {
-			writeError(w, apperrors.New(apperrors.CodeUnauthorized, "authentication required to revoke all sessions"))
+			s.writeError(w, r, apperrors.New(apperrors.CodeUnauthorized, "authentication required to revoke all sessions"))
 			return
 		}
 		if err := s.cfg.Store.RevokeAllUserTokens(r.Context(), authedUserID); err != nil {
-			writeError(w, err)
+			s.writeError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
@@ -322,11 +329,11 @@ func (s *httpServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if strings.TrimSpace(req.RefreshToken) == "" {
-		writeError(w, apperrors.New(apperrors.CodeInvalidArgument, "refresh_token is required"))
+		s.writeError(w, r, apperrors.New(apperrors.CodeInvalidArgument, "refresh_token is required"))
 		return
 	}
 	if err := s.cfg.Store.RevokeRefreshToken(r.Context(), auth.HashRefreshToken(req.RefreshToken), authedUserID); err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
@@ -335,7 +342,7 @@ func (s *httpServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (s *httpServer) handleGetMe(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
 	rec, err := s.cfg.Store.GetUserProfile(r.Context(), claims.UserID)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
@@ -345,7 +352,7 @@ func (s *httpServer) handleAdminGetUser(w http.ResponseWriter, r *http.Request, 
 	targetID := strings.TrimSpace(r.PathValue("id"))
 	rec, err := s.cfg.Store.GetUserProfile(r.Context(), targetID)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
@@ -378,12 +385,12 @@ func (s *httpServer) requireAuth(next authedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		bearer, ok := pkgauth.ExtractBearerToken(r.Header.Get("Authorization"))
 		if !ok {
-			writeError(w, apperrors.New(apperrors.CodeUnauthorized, "missing bearer token"))
+			s.writeError(w, r, apperrors.New(apperrors.CodeUnauthorized, "missing bearer token"))
 			return
 		}
 		claims, err := s.cfg.Tokens.VerifyAccessToken(bearer)
 		if err != nil {
-			writeError(w, apperrors.New(apperrors.CodeUnauthorized, "invalid or expired token"))
+			s.writeError(w, r, apperrors.New(apperrors.CodeUnauthorized, "invalid or expired token"))
 			return
 		}
 		next(w, r, claims)
@@ -393,7 +400,7 @@ func (s *httpServer) requireAuth(next authedHandler) http.HandlerFunc {
 func (s *httpServer) requireRole(role string, next authedHandler) http.HandlerFunc {
 	return s.requireAuth(func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
 		if !pkgauth.HasRole(claims.Roles, role) {
-			writeError(w, apperrors.New(apperrors.CodeForbidden, "insufficient permissions"))
+			s.writeError(w, r, apperrors.New(apperrors.CodeForbidden, "insufficient permissions"))
 			return
 		}
 		next(w, r, claims)
@@ -427,13 +434,16 @@ func decodeJSON(body io.ReadCloser, dst any) error {
 	return dec.Decode(dst)
 }
 
-func writeError(w http.ResponseWriter, err error) {
+func (s *httpServer) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status := apperrors.HTTPStatusFromError(err)
 	code := apperrors.CodeInternal
 	msg := "internal server error"
 	if appErr, ok := errors.AsType[*apperrors.AppError](err); ok {
 		code = appErr.Code
 		msg = appErr.Message
+	}
+	if status >= http.StatusInternalServerError && s.cfg.Logger != nil && r != nil {
+		logger.FromContext(r.Context(), s.cfg.Logger).Error("user-service internal error", "status", status, "error", err)
 	}
 	writeJSON(w, status, map[string]any{
 		"error": map[string]string{
@@ -450,15 +460,17 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
-		}
-		return xff
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+	if err != nil || host == "" {
+		host = r.RemoteAddr
 	}
-	return r.RemoteAddr
+	if addr, pErr := netip.ParseAddr(strings.TrimSpace(host)); pErr == nil && (addr.IsLoopback() || addr.IsPrivate()) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if first, _, ok := strings.Cut(xff, ","); ok {
+				return strings.TrimSpace(first)
+			}
+			return xff
+		}
+	}
+	return host
 }

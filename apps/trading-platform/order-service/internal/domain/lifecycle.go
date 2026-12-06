@@ -320,3 +320,18 @@ func applyBPSCeiling(priceMinor, bufferBPS int64) int64 {
 	num := priceMinor*(10000+bufferBPS) + 9999
 	return num / 10000
 }
+
+// ReleaseTask represents a durable reservation release/expiry pending acknowledgment
+// for a rejected, cancelled, expired, or filled order.
+type ReleaseTask struct {
+	OrderID            string
+	UserID             string
+	AccountID          string
+	Side               string
+	Currency           string
+	ReservationID      string
+	CorrelationID      string
+	ReleaseAmountMinor int64
+	Expire             bool
+	IdempotencyKey     string
+}

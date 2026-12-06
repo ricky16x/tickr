@@ -242,7 +242,11 @@ func (s *PostgresUserStore) RotateRefreshToken(
 		}
 
 		if revokedAt != nil {
-			tokenReuseDetected = true
+			// Allow a short grace window for concurrent client tab refreshes before treating
+			// a repeated use of a rotated token as theft requiring full-session revocation.
+			if now.Sub(*revokedAt) > 10*time.Second {
+				tokenReuseDetected = true
+			}
 			return apperrors.New(apperrors.CodeUnauthorized, "refresh token already revoked")
 		}
 		if !expiresAt.After(now) {

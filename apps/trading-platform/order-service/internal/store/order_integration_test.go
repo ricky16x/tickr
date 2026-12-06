@@ -77,36 +77,29 @@ func TestPostgresOrderIdempotencyOutboxAndConcurrentSellReservations(t *testing.
 		t.Fatalf("expected CONFLICT on changed fingerprint, got %+v err=%v", conflict, err)
 	}
 
-	// 2. Concurrent SELL securities reservation race: 10 goroutines trying 3 shares each on 10 shares -> max 3 succeed (9 reserved)
-	var secSucc atomic.Int32
-	var secWG sync.WaitGroup
-	var lastSecResID string
-	var resMu sync.Mutex
-	for range 10 {
-		secWG.Go(func() {
-			rid, rErr := st.ReserveSecurities(ctx, uuid.NewString(), acctID, userID, instID, uuid.NewString(), 3)
-			if rErr == nil {
-				secSucc.Add(1)
-				resMu.Lock()
-				lastSecResID = rid
-				resMu.Unlock()
-			}
-		})
+	// 2. Retryable 503 idempotency reclaim increments attempt and allows re-submission;
+	// stale IN_PROGRESS (>30s) reclaims cleanly without incrementing attempt.
+	retryKey := "retry-503-" + uuid.NewString()
+	firstClaim, err := st.BeginIdempotency(ctx, userID, retryKey, "hash-503")
+	if err != nil || firstClaim.State != "NEW" || firstClaim.Attempt != 1 {
+		t.Fatalf("unexpected initial 503 claim: %+v err=%v", firstClaim, err)
 	}
-	secWG.Wait()
-	if secSucc.Load() != 3 {
-		t.Fatalf("expected exactly 3 SELL reservations out of 10 (3*3=9 <= 10), got %d", secSucc.Load())
+	st.FailIdempotency(ctx, userID, retryKey, 503, map[string]string{"error": "transient"})
+	reclaimed, err := st.BeginIdempotency(ctx, userID, retryKey, "hash-503")
+	if err != nil || reclaimed.State != "NEW" || reclaimed.Attempt != 2 {
+		t.Fatalf("expected reclaimed 503 retry NEW attempt=2, got %+v err=%v", reclaimed, err)
 	}
-	tot, res, err := st.GetAvailableShares(ctx, acctID, instID)
-	if err != nil || tot != 10 || res != 9 {
-		t.Fatalf("unexpected share counts after race: tot=%d res=%d err=%v", tot, res, err)
+
+	staleKey := "stale-inprog-" + uuid.NewString()
+	if _, err := st.BeginIdempotency(ctx, userID, staleKey, "hash-stale"); err != nil {
+		t.Fatalf("BeginIdempotency stale seed: %v", err)
 	}
-	if err := st.ReleaseSecurities(ctx, lastSecResID, 3, false); err != nil {
-		t.Fatalf("ReleaseSecurities: %v", err)
+	if _, err := pool.Exec(ctx, `UPDATE order_idempotency_keys SET updated_at = NOW() - INTERVAL '45 seconds' WHERE user_id = $1 AND idempotency_key = $2`, userID, staleKey); err != nil {
+		t.Fatalf("age stale key: %v", err)
 	}
-	tot2, res2, _ := st.GetAvailableShares(ctx, acctID, instID)
-	if tot2 != 10 || res2 != 6 {
-		t.Fatalf("expected reserved=6 after releasing 3 shares, got tot=%d res=%d", tot2, res2)
+	reclaimedStale, err := st.BeginIdempotency(ctx, userID, staleKey, "hash-stale")
+	if err != nil || reclaimedStale.State != "NEW" || reclaimedStale.Attempt != 1 {
+		t.Fatalf("expected stale IN_PROGRESS reclaim attempt=1, got %+v err=%v", reclaimedStale, err)
 	}
 
 	// 3. Order + Outbox transactional persistence & lifecycle state transitions

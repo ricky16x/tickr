@@ -20,7 +20,11 @@ func RecoverAll(ctx context.Context, pool *pgxpool.Pool) ([]*matching.Instrument
 		SELECT DISTINCT instrument_id FROM (
 			SELECT instrument_id FROM order_book_snapshots
 			UNION
-			SELECT instrument_id FROM matching_commands
+			SELECT DISTINCT mc.instrument_id
+			FROM matching_commands mc
+			WHERE NOT EXISTS (
+				SELECT 1 FROM order_book_snapshots s WHERE s.instrument_id = mc.instrument_id
+			)
 		) AS instruments
 		ORDER BY instrument_id ASC`)
 	if err != nil {
@@ -55,15 +59,15 @@ func RecoverAll(ctx context.Context, pool *pgxpool.Pool) ([]*matching.Instrument
 func RecoverInstrument(ctx context.Context, pool *pgxpool.Pool, instrumentID string) (*matching.InstrumentEngine, error) {
 	var rawSnap []byte
 	var eng *matching.InstrumentEngine
-	var snapSeq int64
+	var snapSeq, snapOrdinal int64
 
 	err := pool.QueryRow(ctx, `
-		SELECT snapshot_payload, last_sequence
+		SELECT snapshot_payload, last_sequence, last_log_ordinal
 		FROM order_book_snapshots
 		WHERE instrument_id = $1
-		ORDER BY last_sequence DESC, created_at DESC
+		ORDER BY last_log_ordinal DESC, last_sequence DESC, created_at DESC
 		LIMIT 1`, instrumentID,
-	).Scan(&rawSnap, &snapSeq)
+	).Scan(&rawSnap, &snapSeq, &snapOrdinal)
 	if err == nil {
 		var snap matching.EngineSnapshot
 		if err := json.Unmarshal(rawSnap, &snap); err != nil {
@@ -73,18 +77,25 @@ func RecoverInstrument(ctx context.Context, pool *pgxpool.Pool, instrumentID str
 		if err != nil {
 			return nil, fmt.Errorf("restore snapshot: %w", err)
 		}
+		if snapOrdinal == 0 && snapSeq > 0 {
+			_ = pool.QueryRow(ctx, `
+				SELECT COALESCE(MAX(log_ordinal), 0)
+				FROM matching_commands
+				WHERE instrument_id = $1 AND sequence_number = $2`, instrumentID, snapSeq,
+			).Scan(&snapOrdinal)
+		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("query latest snapshot: %w", err)
 	}
 
-	// Load prior processed command results at or before snapSeq for idempotency dedup on restart.
+	// Load prior processed command results at or before snapOrdinal for idempotency dedup on restart.
 	if eng != nil {
 		seedRows, err := pool.Query(ctx, `
 			SELECT command_id, result_payload
 			FROM matching_commands
-			WHERE instrument_id = $1 AND sequence_number <= $2
-			ORDER BY sequence_number DESC
-			LIMIT 2000`, instrumentID, snapSeq)
+			WHERE instrument_id = $1 AND log_ordinal <= $2
+			ORDER BY log_ordinal DESC
+			LIMIT 10000`, instrumentID, snapOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("query snapshot command history: %w", err)
 		}
@@ -105,12 +116,13 @@ func RecoverInstrument(ctx context.Context, pool *pgxpool.Pool, instrumentID str
 		eng.SeedProcessedCommands(seedMap)
 	}
 
-	// Replay every command strictly after snapSeq in authoritative sequence order.
+	// Replay every command strictly after snapOrdinal in authoritative monotonic log_ordinal order,
+	// ensuring sequence_number=0 commands (synthetic book updates, rejections) are never dropped.
 	replayRows, err := pool.Query(ctx, `
 		SELECT command_id, payload, sequence_number
 		FROM matching_commands
-		WHERE instrument_id = $1 AND sequence_number > $2
-		ORDER BY sequence_number ASC`, instrumentID, snapSeq)
+		WHERE instrument_id = $1 AND log_ordinal > $2
+		ORDER BY log_ordinal ASC`, instrumentID, snapOrdinal)
 	if err != nil {
 		return nil, fmt.Errorf("query replay commands: %w", err)
 	}

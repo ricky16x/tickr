@@ -169,7 +169,7 @@ services:
       USER_POSTGRES_DSN: postgres://${POSTGRES_USER:-tickr}:${POSTGRES_PASSWORD:-tickr_dev_password}@postgres:5432/tickr_trading?sslmode=disable
       LEDGER_GRPC_ADDR: ledger-service:9086
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
-      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-2m}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-168h}
       INITIAL_FUNDING_INR_MINOR: ${INITIAL_FUNDING_INR_MINOR:-10000000}
       INITIAL_FUNDING_USD_MINOR: ${INITIAL_FUNDING_USD_MINOR:-1000000}
@@ -232,6 +232,7 @@ services:
       LEDGER_GRPC_ADDR: ledger-service:9086
       MARKET_DATA_GRPC_ADDR: market-data-api:9083
       MATCHING_GRPC_ADDR: matching-engine:9088
+      PORTFOLIO_GRPC_ADDR: portfolio-service:9089
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
     depends_on:
       postgres: {condition: service_healthy}
@@ -243,6 +244,7 @@ services:
       ledger-service: {condition: service_healthy}
       matching-engine: {condition: service_healthy}
       market-data-api: {condition: service_healthy}
+      portfolio-service: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8087/readyz"]
       interval: 10s

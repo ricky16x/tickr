@@ -16,6 +16,7 @@ import (
 	"tickr/apps/trading-platform/order-service/internal/domain"
 	"tickr/apps/trading-platform/order-service/internal/risk"
 	"tickr/apps/trading-platform/order-service/internal/store"
+	pkgauth "tickr/pkg/auth"
 	apperrors "tickr/pkg/errors"
 	"tickr/pkg/events"
 	"tickr/pkg/money"
@@ -23,10 +24,18 @@ import (
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
 	marketv1 "tickr/shared/gen/go/market/v1"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
+	portfoliov1 "tickr/shared/gen/go/portfolio/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// SecuritiesClient isolates securities reservation/release against portfolio-service
+// so order-service never mutates positions or security_reservations tables directly.
+type SecuritiesClient interface {
+	ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error)
+	ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error
+}
 
 // OrderStore defines authoritative order & idempotency persistence needed by Coordinator.
 type OrderStore interface {
@@ -35,20 +44,23 @@ type OrderStore interface {
 	FailIdempotency(ctx context.Context, userID, key string, statusCode int, errPayload any)
 	CreateAcceptedOrderWithOutbox(ctx context.Context, ord domain.Order) error
 	ApplyMatchingOutcome(ctx context.Context, orderID, newStatus string, filledQty, remainingQty, avgFillPriceMinor, addNotionalMinor int64, reason, actor string) (domain.Order, error)
-	ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error)
-	ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error
 	GetOrder(ctx context.Context, userID, orderID string) (domain.Order, []domain.OrderEvent, error)
 	ListOrders(ctx context.Context, f store.ListOrdersFilter) ([]domain.Order, int, error)
 	EnqueueOutboxEvent(ctx context.Context, topic, partKey, eventType, aggID, corrID, causID string, payload any) error
+	EnqueueReleaseTask(ctx context.Context, task domain.ReleaseTask) (bool, error)
+	ClaimPendingReleaseTasks(ctx context.Context, limit int) ([]domain.ReleaseTask, error)
+	CompleteReleaseTask(ctx context.Context, orderID string) error
+	RescheduleReleaseTask(ctx context.Context, orderID string, nextAttempt time.Time, lastErr string) error
 }
 
-// Coordinator ties RiskEngine, OrderStore, LedgerService, and MatchingService together safely.
+// Coordinator ties RiskEngine, OrderStore, LedgerService, PortfolioService, and MatchingService together safely.
 type Coordinator struct {
-	store    OrderStore
-	risk     risk.Checker
-	ledger   ledgerv1.LedgerServiceClient
-	matching matchingv1.MatchingServiceClient
-	log      *slog.Logger
+	store      OrderStore
+	risk       risk.Checker
+	ledger     ledgerv1.LedgerServiceClient
+	matching   matchingv1.MatchingServiceClient
+	securities SecuritiesClient
+	log        *slog.Logger
 }
 
 // NewCoordinator constructs a Coordinator.
@@ -63,6 +75,12 @@ func NewCoordinator(
 		log = slog.Default()
 	}
 	return &Coordinator{store: st, risk: r, ledger: ledger, matching: matching, log: log}
+}
+
+// WithSecurities configures the external portfolio-service securities reservation client.
+func (c *Coordinator) WithSecurities(sec SecuritiesClient) *Coordinator {
+	c.securities = sec
+	return c
 }
 
 // SubmitOrder validates parameters, enforces idempotency, runs pre-trade risk, reserves funds/shares,
@@ -115,82 +133,100 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 		return failAndReturn(err)
 	}
 
-	orderID := uuid.NewString()
+	orderID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("tickr:order:"+in.UserID+":"+in.IdempotencyKey)).String()
+	attempt := max(1, idem.Attempt)
+	reserveIdemKey := fmt.Sprintf("order-reserve:%s:%s:%d", in.UserID, in.IdempotencyKey, attempt)
+	secReserveIdemKey := fmt.Sprintf("sec-reserve:%s:%s:%d", in.UserID, in.IdempotencyKey, attempt)
 	now := time.Now().UTC()
 	cur := assess.Instrument.Currency
 
-	var reservationID string
-	var reservedAmountMinor int64
-
-	if in.Side == domain.SideBuy {
-		if c.ledger == nil {
-			return failAndReturn(apperrors.New(apperrors.CodeUnavailable, "ledger service unavailable"))
+	var ord domain.Order
+	if existingOrd, _, gErr := c.store.GetOrder(ctx, in.UserID, orderID); gErr == nil {
+		if existingOrd.Status != domain.StatusAccepted {
+			if existingOrd.Status != domain.StatusRejected {
+				_ = c.store.CompleteIdempotency(ctx, in.UserID, in.IdempotencyKey, existingOrd.ID, http.StatusCreated, existingOrd)
+				return existingOrd, http.StatusCreated, nil, nil
+			}
+			return domain.Order{}, http.StatusConflict, nil, apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected")
 		}
-		var expProto *timestamppb.Timestamp
-		if in.ExpiresAt != nil && !in.ExpiresAt.IsZero() {
-			expProto = timestamppb.New(*in.ExpiresAt)
-		}
-		resResp, rErr := c.ledger.ReserveFunds(ctx, &ledgerv1.ReserveFundsRequest{
-			IdempotencyKey: "order-reserve:" + orderID,
-			AccountId:      assess.Account.ID,
-			OwnerUserId:    in.UserID,
-			ReferenceId:    orderID,
-			Amount:         &commonv1.Money{Currency: cur, MinorUnits: assess.RequiredCashMinor, Scale: 2},
-			ExpiresAt:      expProto,
-			CorrelationId:  in.CorrelationID,
-		})
-		if rErr != nil {
-			return failAndReturn(mapGRPCError(rErr, "fund reservation rejected"))
-		}
-		reservationID = resResp.GetReservationId()
-		reservedAmountMinor = assess.RequiredCashMinor
+		ord = existingOrd
 	} else {
-		secID, sErr := c.store.ReserveSecurities(ctx, "sec-reserve:"+orderID, assess.Account.ID, in.UserID, assess.Instrument.ID, orderID, assess.RequiredQuantity)
-		if sErr != nil {
-			return failAndReturn(sErr)
+		var reservationID string
+		var reservedAmountMinor int64
+
+		if in.Side == domain.SideBuy {
+			if c.ledger == nil {
+				return failAndReturn(apperrors.New(apperrors.CodeUnavailable, "ledger service unavailable"))
+			}
+			var expProto *timestamppb.Timestamp
+			if in.ExpiresAt != nil && !in.ExpiresAt.IsZero() {
+				expProto = timestamppb.New(*in.ExpiresAt)
+			}
+			resResp, rErr := c.ledger.ReserveFunds(ctx, &ledgerv1.ReserveFundsRequest{
+				IdempotencyKey: reserveIdemKey,
+				AccountId:      assess.Account.ID,
+				OwnerUserId:    in.UserID,
+				ReferenceId:    orderID,
+				Amount:         &commonv1.Money{Currency: cur, MinorUnits: assess.RequiredCashMinor, Scale: 2},
+				ExpiresAt:      expProto,
+				CorrelationId:  in.CorrelationID,
+			})
+			if rErr != nil {
+				return failAndReturn(mapGRPCError(rErr, "fund reservation rejected"))
+			}
+			reservationID = resResp.GetReservationId()
+			reservedAmountMinor = assess.RequiredCashMinor
+		} else {
+			if c.securities == nil {
+				return failAndReturn(apperrors.New(apperrors.CodeUnavailable, "portfolio service unavailable for securities reservation"))
+			}
+			secID, sErr := c.securities.ReserveSecurities(ctx, secReserveIdemKey, assess.Account.ID, in.UserID, assess.Instrument.ID, orderID, assess.RequiredQuantity)
+			if sErr != nil {
+				return failAndReturn(sErr)
+			}
+			reservationID = secID
 		}
-		reservationID = secID
-	}
 
-	var limPtr, stopPtr *int64
-	if in.LimitPriceMinor > 0 {
-		v := in.LimitPriceMinor
-		limPtr = &v
-	}
-	if in.StopPriceMinor > 0 {
-		v := in.StopPriceMinor
-		stopPtr = &v
-	}
+		var limPtr, stopPtr *int64
+		if in.LimitPriceMinor > 0 {
+			v := in.LimitPriceMinor
+			limPtr = &v
+		}
+		if in.StopPriceMinor > 0 {
+			v := in.StopPriceMinor
+			stopPtr = &v
+		}
 
-	ord := domain.Order{
-		ID:                  orderID,
-		UserID:              in.UserID,
-		AccountID:           assess.Account.ID,
-		ExchangeID:          assess.Instrument.ExchangeID,
-		Symbol:              assess.Instrument.Symbol,
-		InstrumentID:        assess.Instrument.ID,
-		Side:                in.Side,
-		OrderType:           in.OrderType,
-		TimeInForce:         in.TimeInForce,
-		Currency:            cur,
-		Quantity:            in.Quantity,
-		FilledQuantity:      0,
-		RemainingQuantity:   in.Quantity,
-		LimitPriceMinor:     limPtr,
-		StopPriceMinor:      stopPtr,
-		Status:              domain.StatusAccepted,
-		ReservationID:       reservationID,
-		ReservedAmountMinor: reservedAmountMinor,
-		IdempotencyKey:      in.IdempotencyKey,
-		CorrelationID:       in.CorrelationID,
-		ExpiresAt:           in.ExpiresAt,
-		CreatedAt:           now,
-		UpdatedAt:           now,
-	}
+		ord = domain.Order{
+			ID:                  orderID,
+			UserID:              in.UserID,
+			AccountID:           assess.Account.ID,
+			ExchangeID:          assess.Instrument.ExchangeID,
+			Symbol:              assess.Instrument.Symbol,
+			InstrumentID:        assess.Instrument.ID,
+			Side:                in.Side,
+			OrderType:           in.OrderType,
+			TimeInForce:         in.TimeInForce,
+			Currency:            cur,
+			Quantity:            in.Quantity,
+			FilledQuantity:      0,
+			RemainingQuantity:   in.Quantity,
+			LimitPriceMinor:     limPtr,
+			StopPriceMinor:      stopPtr,
+			Status:              domain.StatusAccepted,
+			ReservationID:       reservationID,
+			ReservedAmountMinor: reservedAmountMinor,
+			IdempotencyKey:      in.IdempotencyKey,
+			CorrelationID:       in.CorrelationID,
+			ExpiresAt:           in.ExpiresAt,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		}
 
-	if err := c.store.CreateAcceptedOrderWithOutbox(ctx, ord); err != nil {
-		c.releaseFullReservation(context.Background(), ord, false)
-		return failAndReturn(err)
+		if err := c.store.CreateAcceptedOrderWithOutbox(ctx, ord); err != nil {
+			c.releaseFullReservation(context.Background(), ord, false)
+			return failAndReturn(err)
+		}
 	}
 
 	if c.matching != nil {
@@ -198,16 +234,25 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 		if in.ExpiresAt != nil && !in.ExpiresAt.IsZero() {
 			expProto = timestamppb.New(*in.ExpiresAt)
 		}
-		var pxProto, stopProto *commonv1.Money
+		var pxProto, stopProto, maxPriceProto *commonv1.Money
 		if in.LimitPriceMinor > 0 {
 			pxProto = &commonv1.Money{Currency: cur, MinorUnits: in.LimitPriceMinor, Scale: 2}
 		}
 		if in.StopPriceMinor > 0 {
 			stopProto = &commonv1.Money{Currency: cur, MinorUnits: in.StopPriceMinor, Scale: 2}
 		}
+		if ord.Side == domain.SideBuy &&
+			(ord.OrderType == domain.OrderTypeMarket || ord.OrderType == domain.OrderTypeStopMarket) &&
+			ord.ReservedAmountMinor > 0 && ord.Quantity > 0 {
+			if capUnit := ord.ReservedAmountMinor / ord.Quantity; capUnit > 0 {
+				maxPriceProto = &commonv1.Money{Currency: cur, MinorUnits: capUnit, Scale: 2}
+			}
+		}
 
-		mResp, mErr := c.matching.EnqueueCommand(ctx, &matchingv1.EnqueueCommandRequest{
-			CommandId:     "match-submit:" + orderID,
+		cmdID := "match-submit:" + orderID
+		matchCtx := pkgauth.WithVerifiedUserMetadata(ctx, ord.UserID)
+		mResp, mErr := c.matching.EnqueueCommand(matchCtx, &matchingv1.EnqueueCommandRequest{
+			CommandId:     cmdID,
 			OrderId:       orderID,
 			ExchangeId:    ord.ExchangeID,
 			Symbol:        ord.Symbol,
@@ -223,21 +268,40 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 			ReservationId: ord.ReservationID,
 			ExpiresAt:     expProto,
 			CorrelationId: ord.CorrelationID,
+			MaxPrice:      maxPriceProto,
 		})
 		if mErr != nil {
-			// Matching rejected/unavailable before opening: transition cleanly to REJECTED and release reservation.
-			rejOrd, rErr := c.store.ApplyMatchingOutcome(context.Background(), orderID, domain.StatusRejected, 0, ord.Quantity, 0, 0, mErr.Error(), "matching-engine")
-			if rErr == nil {
-				ord = rejOrd
+			if isAmbiguousMatchError(mErr) {
+				lookupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				lookupResp, lookupErr := c.matching.GetCommandResult(lookupCtx, &matchingv1.GetCommandResultRequest{CommandId: cmdID})
+				cancel()
+				if lookupErr == nil && lookupResp != nil {
+					mResp = lookupResp
+					mErr = nil
+				} else if status.Code(lookupErr) != codes.NotFound {
+					// Outcome unknown or matching unreachable: keep order ACCEPTED and reservation active.
+					c.log.Warn("matching outcome ambiguous after RPC error; keeping order ACCEPTED and reservation active",
+						"order_id", orderID, "error", mErr, "lookup_error", lookupErr)
+					return failAndReturn(mapGRPCError(mErr, "matching outcome unknown"))
+				}
 			}
-			c.releaseFullReservation(context.Background(), ord, false)
-			return failAndReturn(mapGRPCError(mErr, "matching engine unavailable"))
+			if mErr != nil {
+				// Matching rejected before committing: transition cleanly to REJECTED and release reservation.
+				rejOrd, rErr := c.store.ApplyMatchingOutcome(context.Background(), orderID, domain.StatusRejected, 0, ord.Quantity, 0, 0, mErr.Error(), "matching-engine")
+				if rErr == nil {
+					ord = rejOrd
+				}
+				c.releaseFullReservation(context.Background(), ord, false)
+				return failAndReturn(mapGRPCError(mErr, "matching engine unavailable"))
+			}
 		}
 
 		if mResp.GetOrderStatus() != "" {
-			var notionalDelta int64
-			for _, tr := range mResp.GetTrades() {
-				notionalDelta += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
+			notionalDelta := mResp.GetCumulativeNotionalMinor()
+			if notionalDelta <= 0 {
+				for _, tr := range mResp.GetTrades() {
+					notionalDelta += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
+				}
 			}
 			updOrd, uErr := c.store.ApplyMatchingOutcome(
 				ctx,
@@ -286,7 +350,8 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 	}
 
 	if c.matching != nil {
-		mResp, mErr := c.matching.EnqueueCommand(ctx, &matchingv1.EnqueueCommandRequest{
+		cancelCtx := pkgauth.WithVerifiedUserMetadata(ctx, userID)
+		mResp, mErr := c.matching.EnqueueCommand(cancelCtx, &matchingv1.EnqueueCommandRequest{
 			CommandId:     "match-cancel:" + orderID,
 			OrderId:       orderID,
 			ExchangeId:    ord.ExchangeID,
@@ -352,13 +417,14 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		return nil
 	}
 	var upd struct {
-		OrderID           string `json:"order_id"`
-		UserID            string `json:"user_id"`
-		Status            string `json:"status"`
-		FilledQuantity    int64  `json:"filled_quantity"`
-		RemainingQuantity int64  `json:"remaining_quantity"`
-		AvgFillPriceMinor int64  `json:"avg_fill_price_minor"`
-		Reason            string `json:"reason"`
+		OrderID                 string `json:"order_id"`
+		UserID                  string `json:"user_id"`
+		Status                  string `json:"status"`
+		FilledQuantity          int64  `json:"filled_quantity"`
+		RemainingQuantity       int64  `json:"remaining_quantity"`
+		AvgFillPriceMinor       int64  `json:"avg_fill_price_minor"`
+		CumulativeNotionalMinor int64  `json:"cumulative_notional_minor"`
+		Reason                  string `json:"reason"`
 	}
 	if err := json.Unmarshal(env.Payload, &upd); err != nil || upd.OrderID == "" || upd.Status == "" {
 		return nil
@@ -369,12 +435,19 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		return nil // unknown or test order not created by this store
 	}
 	if cur.Status == upd.Status && cur.FilledQuantity == upd.FilledQuantity {
+		if cur.Status == domain.StatusCancelled || cur.Status == domain.StatusExpired || cur.Status == domain.StatusRejected ||
+			(cur.Status == domain.StatusFilled && cur.Side == domain.SideBuy) {
+			c.releaseUnusedAfterTerminal(ctx, cur, cur.Status == domain.StatusExpired)
+		}
 		return nil
 	}
 
 	addNotional := int64(0)
-	if upd.FilledQuantity > cur.FilledQuantity && upd.AvgFillPriceMinor > 0 {
-		targetCum := upd.FilledQuantity * upd.AvgFillPriceMinor
+	if upd.FilledQuantity > cur.FilledQuantity {
+		targetCum := upd.CumulativeNotionalMinor
+		if targetCum <= 0 && upd.AvgFillPriceMinor > 0 {
+			targetCum = upd.FilledQuantity * upd.AvgFillPriceMinor
+		}
 		if targetCum > cur.CumulativeNotionalMinor {
 			addNotional = targetCum - cur.CumulativeNotionalMinor
 		}
@@ -395,7 +468,7 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		c.log.Warn("failed applying matching kafka event", "order_id", upd.OrderID, "status", upd.Status, "error", err)
 		return err
 	}
-	if updated.Status == domain.StatusCancelled || updated.Status == domain.StatusExpired ||
+	if updated.Status == domain.StatusCancelled || updated.Status == domain.StatusExpired || updated.Status == domain.StatusRejected ||
 		(updated.Status == domain.StatusFilled && updated.Side == domain.SideBuy) {
 		c.releaseUnusedAfterTerminal(ctx, updated, updated.Status == domain.StatusExpired)
 	}
@@ -406,31 +479,51 @@ func (c *Coordinator) releaseFullReservation(ctx context.Context, ord domain.Ord
 	if ord.ReservationID == "" {
 		return
 	}
-	if ord.Side == domain.SideBuy && c.ledger != nil && ord.ReservedAmountMinor > 0 {
+	var task domain.ReleaseTask
+	switch {
+	case ord.Side == domain.SideBuy && ord.ReservedAmountMinor > 0:
+		idemKey := "order-release-full:" + ord.ID
 		if expire {
-			_, _ = c.ledger.ExpireReservation(ctx, &ledgerv1.ExpireReservationRequest{
-				IdempotencyKey: "order-expire:" + ord.ID,
-				ReservationId:  ord.ReservationID,
-				CorrelationId:  ord.CorrelationID,
-			})
-			return
+			idemKey = "order-expire:" + ord.ID
 		}
-		_, _ = c.ledger.ReleaseFunds(ctx, &ledgerv1.ReleaseFundsRequest{
-			IdempotencyKey: "order-release-full:" + ord.ID,
-			ReservationId:  ord.ReservationID,
-			Amount:         &commonv1.Money{Currency: ord.Currency, MinorUnits: ord.ReservedAmountMinor, Scale: 2},
-			CorrelationId:  ord.CorrelationID,
-		})
-	} else if ord.Side == domain.SideSell {
-		_ = c.store.ReleaseSecurities(ctx, ord.ReservationID, ord.Quantity, expire)
+		task = domain.ReleaseTask{
+			OrderID:            ord.ID,
+			UserID:             ord.UserID,
+			AccountID:          ord.AccountID,
+			Side:               ord.Side,
+			Currency:           ord.Currency,
+			ReservationID:      ord.ReservationID,
+			CorrelationID:      ord.CorrelationID,
+			ReleaseAmountMinor: ord.ReservedAmountMinor,
+			Expire:             expire,
+			IdempotencyKey:     idemKey,
+		}
+	case ord.Side == domain.SideSell && ord.Quantity > 0:
+		task = domain.ReleaseTask{
+			OrderID:            ord.ID,
+			UserID:             ord.UserID,
+			AccountID:          ord.AccountID,
+			Side:               ord.Side,
+			Currency:           ord.Currency,
+			ReservationID:      ord.ReservationID,
+			CorrelationID:      ord.CorrelationID,
+			ReleaseAmountMinor: ord.Quantity,
+			Expire:             expire,
+			IdempotencyKey:     "sec-release-full:" + ord.ID,
+		}
+	default:
+		return
 	}
+	c.dispatchReleaseTask(ctx, task)
 }
 
 func (c *Coordinator) releaseUnusedAfterTerminal(ctx context.Context, ord domain.Order, expire bool) {
 	if ord.ReservationID == "" {
 		return
 	}
-	if ord.Side == domain.SideBuy && c.ledger != nil && ord.ReservedAmountMinor > 0 {
+	var task domain.ReleaseTask
+	switch {
+	case ord.Side == domain.SideBuy && ord.ReservedAmountMinor > 0:
 		neededForFilled := min(ord.CumulativeNotionalMinor, ord.ReservedAmountMinor)
 		if ord.FilledQuantity == 0 {
 			neededForFilled = 0
@@ -439,27 +532,147 @@ func (c *Coordinator) releaseUnusedAfterTerminal(ctx context.Context, ord domain
 		if releaseAmt <= 0 {
 			return
 		}
-		if ord.FilledQuantity == 0 && expire {
-			_, _ = c.ledger.ExpireReservation(ctx, &ledgerv1.ExpireReservationRequest{
-				IdempotencyKey: "order-expire:" + ord.ID,
-				ReservationId:  ord.ReservationID,
-				CorrelationId:  ord.CorrelationID,
+		useExpire := ord.FilledQuantity == 0 && expire
+		idemKey := "order-release-unused:" + ord.ID
+		if useExpire {
+			idemKey = "order-expire:" + ord.ID
+		}
+		task = domain.ReleaseTask{
+			OrderID:            ord.ID,
+			UserID:             ord.UserID,
+			AccountID:          ord.AccountID,
+			Side:               ord.Side,
+			Currency:           ord.Currency,
+			ReservationID:      ord.ReservationID,
+			CorrelationID:      ord.CorrelationID,
+			ReleaseAmountMinor: releaseAmt,
+			Expire:             useExpire,
+			IdempotencyKey:     idemKey,
+		}
+	case ord.Side == domain.SideSell && ord.RemainingQuantity > 0:
+		task = domain.ReleaseTask{
+			OrderID:            ord.ID,
+			UserID:             ord.UserID,
+			AccountID:          ord.AccountID,
+			Side:               ord.Side,
+			Currency:           ord.Currency,
+			ReservationID:      ord.ReservationID,
+			CorrelationID:      ord.CorrelationID,
+			ReleaseAmountMinor: ord.RemainingQuantity,
+			Expire:             expire,
+			IdempotencyKey:     "sec-release-unused:" + ord.ID,
+		}
+	default:
+		return
+	}
+	c.dispatchReleaseTask(ctx, task)
+}
+
+func (c *Coordinator) dispatchReleaseTask(ctx context.Context, task domain.ReleaseTask) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	alreadyDone, enqErr := c.store.EnqueueReleaseTask(releaseCtx, task)
+	if enqErr != nil {
+		c.log.Warn("failed persisting durable release task", "order_id", task.OrderID, "error", enqErr)
+	} else if alreadyDone {
+		return
+	}
+
+	if err := c.executeReleaseTask(releaseCtx, task); err != nil {
+		c.log.Warn("failed executing reservation release; queued for sweeper retry",
+			"order_id", task.OrderID, "reservation_id", task.ReservationID, "error", err)
+		if enqErr == nil {
+			_ = c.store.RescheduleReleaseTask(releaseCtx, task.OrderID, time.Now().Add(2*time.Second), err.Error())
+		}
+		return
+	}
+	if enqErr == nil {
+		_ = c.store.CompleteReleaseTask(releaseCtx, task.OrderID)
+	}
+}
+
+func (c *Coordinator) executeReleaseTask(ctx context.Context, task domain.ReleaseTask) error {
+	if task.Side == domain.SideBuy {
+		if c.ledger == nil {
+			return nil
+		}
+		if task.Expire {
+			_, err := c.ledger.ExpireReservation(ctx, &ledgerv1.ExpireReservationRequest{
+				IdempotencyKey: task.IdempotencyKey,
+				ReservationId:  task.ReservationID,
+				CorrelationId:  task.CorrelationID,
 			})
-			return
+			return err
 		}
 		_, err := c.ledger.ReleaseFunds(ctx, &ledgerv1.ReleaseFundsRequest{
-			IdempotencyKey: "order-release-unused:" + ord.ID,
-			ReservationId:  ord.ReservationID,
-			Amount:         &commonv1.Money{Currency: ord.Currency, MinorUnits: releaseAmt, Scale: 2},
-			CorrelationId:  ord.CorrelationID,
+			IdempotencyKey: task.IdempotencyKey,
+			ReservationId:  task.ReservationID,
+			Amount:         &commonv1.Money{Currency: task.Currency, MinorUnits: task.ReleaseAmountMinor, Scale: 2},
+			CorrelationId:  task.CorrelationID,
 		})
-		if err != nil {
-			c.log.Warn("failed releasing unused buy reservation", "order_id", ord.ID, "reservation_id", ord.ReservationID, "error", err)
+		return err
+	}
+	if c.securities == nil {
+		return nil
+	}
+	return c.securities.ReleaseSecurities(ctx, task.ReservationID, task.ReleaseAmountMinor, task.Expire)
+}
+
+// SweepPendingReleases retries due reservation releases queued by failed/terminal orders.
+func (c *Coordinator) SweepPendingReleases(ctx context.Context, limit int) (int, error) {
+	tasks, err := c.store.ClaimPendingReleaseTasks(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	completed := 0
+	for _, task := range tasks {
+		if err := c.executeReleaseTask(ctx, task); err != nil {
+			c.log.Warn("release sweeper retry failed", "order_id", task.OrderID, "reservation_id", task.ReservationID, "error", err)
+			_ = c.store.RescheduleReleaseTask(ctx, task.OrderID, time.Now().Add(5*time.Second), err.Error())
+			continue
 		}
-	} else if ord.Side == domain.SideSell && ord.RemainingQuantity > 0 {
-		if err := c.store.ReleaseSecurities(ctx, ord.ReservationID, ord.RemainingQuantity, expire); err != nil {
-			c.log.Warn("failed releasing unused sell securities reservation", "order_id", ord.ID, "error", err)
+		if err := c.store.CompleteReleaseTask(ctx, task.OrderID); err != nil {
+			c.log.Warn("failed marking release task complete", "order_id", task.OrderID, "error", err)
+			continue
 		}
+		completed++
+	}
+	return completed, nil
+}
+
+// RunReleaseSweeper runs SweepPendingReleases periodically until ctx is cancelled.
+func (c *Coordinator) RunReleaseSweeper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sweepCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err := c.SweepPendingReleases(sweepCtx, 25)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				c.log.Warn("order release sweeper error", "error", err)
+			}
+		}
+	}
+}
+
+func isAmbiguousMatchError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	switch status.Code(err) {
+	case codes.DeadlineExceeded, codes.Unavailable, codes.Canceled, codes.Unknown:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -549,6 +762,56 @@ func (g *GRPCLedgerReader) GetAvailableCashMinor(ctx context.Context, accountID,
 		return 0, mapGRPCError(err, "failed fetching ledger balance")
 	}
 	return resp.GetAvailable().GetMinorUnits(), nil
+}
+
+// GRPCPortfolioSecurities implements both risk.SecuritiesReader and SecuritiesClient
+// via PortfolioService gRPC so order-service never queries/mutates positions directly.
+type GRPCPortfolioSecurities struct {
+	Client portfoliov1.PortfolioServiceClient
+}
+
+// GetAvailableShares queries portfolio-service for total and reserved share quantities.
+func (g *GRPCPortfolioSecurities) GetAvailableShares(ctx context.Context, accountID, instrumentID string) (int64, int64, error) {
+	resp, err := g.Client.GetAvailableShares(ctx, &portfoliov1.GetAvailableSharesRequest{
+		AccountId:    accountID,
+		InstrumentId: instrumentID,
+	})
+	if err != nil {
+		return 0, 0, mapGRPCError(err, "failed fetching available securities")
+	}
+	return resp.GetTotalQuantity(), resp.GetReservedQuantity(), nil
+}
+
+// ReserveSecurities reserves unencumbered shares via portfolio-service.
+func (g *GRPCPortfolioSecurities) ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error) {
+	resp, err := g.Client.ReserveSecurities(ctx, &portfoliov1.ReserveSecuritiesRequest{
+		IdempotencyKey: idempotencyKey,
+		AccountId:      accountID,
+		UserId:         userID,
+		InstrumentId:   instrumentID,
+		OrderId:        orderID,
+		Quantity:       qty,
+	})
+	if err != nil {
+		return "", mapGRPCError(err, "securities reservation rejected")
+	}
+	return resp.GetReservationId(), nil
+}
+
+// ReleaseSecurities releases unused reserved shares via portfolio-service.
+func (g *GRPCPortfolioSecurities) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
+	if strings.TrimSpace(reservationID) == "" {
+		return nil
+	}
+	_, err := g.Client.ReleaseSecurities(ctx, &portfoliov1.ReleaseSecuritiesRequest{
+		ReservationId: reservationID,
+		Quantity:      qty,
+		Expire:        expire,
+	})
+	if err != nil {
+		return mapGRPCError(err, "failed releasing securities reservation")
+	}
+	return nil
 }
 
 func mapGRPCError(err error, fallbackMsg string) error {

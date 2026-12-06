@@ -60,10 +60,11 @@ type Command struct {
 	Side          string
 	OrderType     string
 	TimeInForce   string
-	Quantity      int64
-	PriceMinor    int64
+	Quantity       int64
+	PriceMinor     int64
 	StopPriceMinor int64
-	ReservationID string
+	MaxPriceMinor  int64
+	ReservationID  string
 	CorrelationID string
 	ExpiresAt     *time.Time
 	Now           time.Time
@@ -99,17 +100,18 @@ type TradeRecord struct {
 
 // OrderUpdate captures the authoritative post-command state of an affected order.
 type OrderUpdate struct {
-	OrderID           string `json:"order_id"`
-	UserID            string `json:"user_id"`
-	AccountID         string `json:"account_id"`
-	InstrumentID      string `json:"instrument_id"`
-	Status            string `json:"status"`
-	FilledQuantity    int64  `json:"filled_quantity"`
-	RemainingQuantity int64  `json:"remaining_quantity"`
-	AvgFillPriceMinor int64  `json:"avg_fill_price_minor"`
-	PriceMinor        int64  `json:"price_minor,omitempty"`
-	Reason            string `json:"reason,omitempty"`
-	ReservationID     string `json:"reservation_id,omitempty"`
+	OrderID                 string `json:"order_id"`
+	UserID                  string `json:"user_id"`
+	AccountID               string `json:"account_id"`
+	InstrumentID            string `json:"instrument_id"`
+	Status                  string `json:"status"`
+	FilledQuantity          int64  `json:"filled_quantity"`
+	RemainingQuantity       int64  `json:"remaining_quantity"`
+	AvgFillPriceMinor       int64  `json:"avg_fill_price_minor"`
+	CumulativeNotionalMinor int64  `json:"cumulative_notional_minor"`
+	PriceMinor              int64  `json:"price_minor,omitempty"`
+	Reason                  string `json:"reason,omitempty"`
+	ReservationID           string `json:"reservation_id,omitempty"`
 }
 
 // MatchingEvent represents one deterministic event emitted by the instrument engine.
@@ -125,16 +127,17 @@ type MatchingEvent struct {
 
 // CommandResult captures the deterministic output of ApplyCommand.
 type CommandResult struct {
-	CommandID         string          `json:"command_id"`
-	CommandType       string          `json:"command_type"`
-	SequenceNumber    int64           `json:"sequence_number"`
-	Accepted          bool            `json:"accepted"`
-	Duplicate         bool            `json:"duplicate"`
-	OrderStatus       string          `json:"order_status"`
-	FilledQuantity    int64           `json:"filled_quantity"`
-	RemainingQuantity int64           `json:"remaining_quantity"`
-	AvgFillPriceMinor int64           `json:"avg_fill_price_minor"`
-	RejectionReason   string          `json:"rejection_reason,omitempty"`
+	CommandID               string          `json:"command_id"`
+	CommandType             string          `json:"command_type"`
+	SequenceNumber          int64           `json:"sequence_number"`
+	Accepted                bool            `json:"accepted"`
+	Duplicate               bool            `json:"duplicate"`
+	OrderStatus             string          `json:"order_status"`
+	FilledQuantity          int64           `json:"filled_quantity"`
+	RemainingQuantity       int64           `json:"remaining_quantity"`
+	AvgFillPriceMinor       int64           `json:"avg_fill_price_minor"`
+	CumulativeNotionalMinor int64           `json:"cumulative_notional_minor"`
+	RejectionReason         string          `json:"rejection_reason,omitempty"`
 	Trades            []TradeRecord   `json:"trades,omitempty"`
 	OrderUpdates      []OrderUpdate   `json:"order_updates,omitempty"`
 	Events            []MatchingEvent `json:"events,omitempty"`
@@ -148,6 +151,7 @@ type EngineSnapshot struct {
 	Symbol          string                   `json:"symbol"`
 	Currency        string                   `json:"currency"`
 	LastSequence    int64                    `json:"last_sequence"`
+	LastLogOrdinal  int64                    `json:"last_log_ordinal,omitempty"`
 	MatchSequence   int64                    `json:"match_sequence"`
 	EventSequence   int64                    `json:"event_sequence"`
 	LastMarketPrice int64                    `json:"last_market_price"`
@@ -262,6 +266,95 @@ func (e *InstrumentEngine) SeedProcessedCommands(cmdResults map[string]CommandRe
 	}
 }
 
+// ExportProcessedCommands returns a shallow copy of the cached deduplication map.
+func (e *InstrumentEngine) ExportProcessedCommands() map[string]CommandResult {
+	out := make(map[string]CommandResult, len(e.processedCmds))
+	for k, v := range e.processedCmds {
+		out[k] = v
+	}
+	return out
+}
+
+// CommandUndo captures the minimal state delta required to roll back a single ApplyCommand execution.
+type CommandUndo struct {
+	prevLastSeq     int64
+	prevMatchSeq    int64
+	prevEventSeq    int64
+	prevLastPrice   int64
+	bookUndo        *orderbook.BookUndo
+	stopsSaved      bool
+	origStops       map[string]orderbook.RestingOrder
+	origStopOrderID []string
+	addedCmdID      string
+	evictedCmdID    string
+	evictedCmdRes   CommandResult
+}
+
+// ApplyCommandWithUndo executes cmd while recording a compact undo delta for fast O(touched) rollback.
+func (e *InstrumentEngine) ApplyCommandWithUndo(cmd Command) (CommandResult, *CommandUndo) {
+	u := &CommandUndo{
+		prevLastSeq:   e.lastSeq,
+		prevMatchSeq:  e.matchSeq,
+		prevEventSeq:  e.eventSeq,
+		prevLastPrice: e.lastMarketPrice,
+	}
+	if len(e.stopOrders) > 0 || (cmd.Type == CmdSubmit && (cmd.OrderType == orderbook.OrderTypeStopMarket || cmd.OrderType == orderbook.OrderTypeStopLimit)) {
+		u.stopsSaved = true
+		u.origStops = make(map[string]orderbook.RestingOrder, len(e.stopOrders))
+		for id, so := range e.stopOrders {
+			u.origStops[id] = *so
+		}
+		u.origStopOrderID = slices.Clone(e.stopOrderIDs)
+	}
+	u.bookUndo = e.book.BeginUndo()
+	prevCmdCount := len(e.processedCmds)
+	var oldestBefore string
+	if len(e.cmdOrder) > 0 {
+		oldestBefore = e.cmdOrder[0]
+	}
+
+	res := e.ApplyCommand(cmd)
+	e.book.EndUndo()
+
+	if !res.Duplicate && cmd.CommandID != "" && len(e.processedCmds) >= prevCmdCount {
+		if _, exists := e.processedCmds[cmd.CommandID]; exists {
+			u.addedCmdID = cmd.CommandID
+			if oldestBefore != "" && oldestBefore != cmd.CommandID {
+				if _, stillPresent := e.processedCmds[oldestBefore]; !stillPresent {
+					u.evictedCmdID = oldestBefore
+				}
+			}
+		}
+	}
+	return res, u
+}
+
+// Rollback reverts an uncommitted command in O(touched orders), preserving the rest of the book and dedupe cache.
+func (e *InstrumentEngine) Rollback(u *CommandUndo) {
+	if u == nil {
+		return
+	}
+	e.book.Rollback(u.bookUndo)
+	e.lastSeq = u.prevLastSeq
+	e.matchSeq = u.prevMatchSeq
+	e.eventSeq = u.prevEventSeq
+	e.lastMarketPrice = u.prevLastPrice
+	if u.stopsSaved {
+		e.stopOrders = make(map[string]*orderbook.RestingOrder, len(u.origStops))
+		for id, so := range u.origStops {
+			cp := so
+			e.stopOrders[id] = &cp
+		}
+		e.stopOrderIDs = u.origStopOrderID
+	}
+	if u.addedCmdID != "" {
+		delete(e.processedCmds, u.addedCmdID)
+		if n := len(e.cmdOrder); n > 0 && e.cmdOrder[n-1] == u.addedCmdID {
+			e.cmdOrder = e.cmdOrder[:n-1]
+		}
+	}
+}
+
 // ApplyCommand validates and executes a single matching command deterministically.
 func (e *InstrumentEngine) ApplyCommand(cmd Command) CommandResult {
 	now := cmd.Now.UTC()
@@ -361,6 +454,7 @@ func (e *InstrumentEngine) handleSubmit(cmd Command, now time.Time) CommandResul
 		TimeInForce:       tif,
 		PriceMinor:        cmd.PriceMinor,
 		StopPriceMinor:    cmd.StopPriceMinor,
+		MaxPriceMinor:     cmd.MaxPriceMinor,
 		OriginalQuantity:  cmd.Quantity,
 		RemainingQuantity: cmd.Quantity,
 		SequenceNumber:    seq,
@@ -431,6 +525,7 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 		res.FilledQuantity = ord.FilledQuantity
 		res.RemainingQuantity = 0
 		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
+		res.CumulativeNotionalMinor = ord.CumulativeNotional
 		upd := orderUpdateFromOrder(ord, StatusFilled, "")
 		res.OrderUpdates = append(res.OrderUpdates, upd)
 		e.appendEvent(res, cmdID, ord.OrderID, EventOrderFilled, upd, now)
@@ -447,6 +542,7 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 		res.FilledQuantity = ord.FilledQuantity
 		res.RemainingQuantity = ord.RemainingQuantity
 		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
+		res.CumulativeNotionalMinor = ord.CumulativeNotional
 		upd := orderUpdateFromOrder(ord, StatusCancelled, reason)
 		res.OrderUpdates = append(res.OrderUpdates, upd)
 		e.appendEvent(res, cmdID, ord.OrderID, EventOrderCancelled, upd, now)
@@ -458,10 +554,9 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 		res.Accepted = false
 		res.OrderStatus = StatusRejected
 		res.RejectionReason = err.Error()
-		e.appendEvent(res, cmdID, ord.OrderID, EventMatchingRejected, map[string]string{
-			"order_id": ord.OrderID,
-			"reason":   err.Error(),
-		}, now)
+		upd := orderUpdateFromOrder(ord, StatusRejected, err.Error())
+		res.OrderUpdates = append(res.OrderUpdates, upd)
+		e.appendEvent(res, cmdID, ord.OrderID, EventMatchingRejected, upd, now)
 		return *res
 	}
 
@@ -475,6 +570,7 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 	res.FilledQuantity = ord.FilledQuantity
 	res.RemainingQuantity = ord.RemainingQuantity
 	res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
+	res.CumulativeNotionalMinor = ord.CumulativeNotional
 	upd := orderUpdateFromOrder(ord, status, "")
 	res.OrderUpdates = append(res.OrderUpdates, upd)
 	e.appendEvent(res, cmdID, ord.OrderID, evType, upd, now)
@@ -483,7 +579,7 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 
 func (e *InstrumentEngine) matchIncomingOrder(ord *orderbook.RestingOrder, res *CommandResult, cmdID string, now time.Time) {
 	for ord.RemainingQuantity > 0 {
-		src, ok := e.book.BestOpposing(ord.Side)
+		src, ok := e.book.BestOpposingFor(ord.Side, ord.UserID, ord.AccountID)
 		if !ok {
 			return
 		}
@@ -494,6 +590,8 @@ func (e *InstrumentEngine) matchIncomingOrder(ord *orderbook.RestingOrder, res *
 			if ord.Side == orderbook.SideSell && src.PriceMinor < ord.PriceMinor {
 				return
 			}
+		} else if ord.Side == orderbook.SideBuy && (ord.OrderType == orderbook.OrderTypeMarket || ord.OrderType == orderbook.OrderTypeStopMarket) && ord.MaxPriceMinor > 0 && src.PriceMinor > ord.MaxPriceMinor {
+			return
 		}
 
 		fillQty := min(ord.RemainingQuantity, src.AvailableQty)
@@ -554,6 +652,7 @@ func (e *InstrumentEngine) handleCancel(cmd Command, now time.Time) CommandResul
 		res.FilledQuantity = ord.FilledQuantity
 		res.RemainingQuantity = ord.RemainingQuantity
 		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
+		res.CumulativeNotionalMinor = ord.CumulativeNotional
 		upd := orderUpdateFromOrder(ord, StatusCancelled, "cancelled by user")
 		res.OrderUpdates = append(res.OrderUpdates, upd)
 		e.appendEvent(&res, cmd.CommandID, ord.OrderID, EventOrderCancelled, upd, now)
@@ -607,18 +706,29 @@ func (e *InstrumentEngine) handleModify(cmd Command, now time.Time) CommandResul
 		res.FilledQuantity = modified.FilledQuantity
 		res.RemainingQuantity = modified.RemainingQuantity
 		res.AvgFillPriceMinor = avgPrice(modified.CumulativeNotional, modified.FilledQuantity)
+		res.CumulativeNotionalMinor = modified.CumulativeNotional
 		upd := orderUpdateFromOrder(modified, status, "modified size in-place")
 		res.OrderUpdates = append(res.OrderUpdates, upd)
 		e.appendEvent(&res, cmd.CommandID, modified.OrderID, EventOrderModified, upd, now)
 		return res
 	}
 
+	modStatus := StatusOpen
+	if modified.FilledQuantity > 0 {
+		modStatus = StatusPartiallyFilled
+	}
 	e.appendEvent(&res, cmd.CommandID, modified.OrderID, EventOrderModified, map[string]any{
-		"order_id":          modified.OrderID,
-		"new_price_minor":   modified.PriceMinor,
-		"new_quantity":      modified.OriginalQuantity,
-		"new_sequence":      seq,
-		"lost_time_priority": true,
+		"order_id":                  modified.OrderID,
+		"user_id":                   modified.UserID,
+		"status":                    modStatus,
+		"filled_quantity":           modified.FilledQuantity,
+		"remaining_quantity":        modified.RemainingQuantity,
+		"avg_fill_price_minor":      avgPrice(modified.CumulativeNotional, modified.FilledQuantity),
+		"cumulative_notional_minor": modified.CumulativeNotional,
+		"new_price_minor":           modified.PriceMinor,
+		"new_quantity":              modified.OriginalQuantity,
+		"new_sequence":              seq,
+		"lost_time_priority":        true,
 	}, now)
 	return e.executeActiveOrder(modified, &res, cmd.CommandID, now)
 }
@@ -639,6 +749,7 @@ func (e *InstrumentEngine) handleExpire(cmd Command, now time.Time) CommandResul
 		res.FilledQuantity = ord.FilledQuantity
 		res.RemainingQuantity = ord.RemainingQuantity
 		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
+		res.CumulativeNotionalMinor = ord.CumulativeNotional
 		upd := orderUpdateFromOrder(ord, StatusExpired, "order expired")
 		res.OrderUpdates = append(res.OrderUpdates, upd)
 		e.appendEvent(&res, cmd.CommandID, ord.OrderID, EventOrderExpired, upd, now)
@@ -656,14 +767,10 @@ func (e *InstrumentEngine) handleExpire(cmd Command, now time.Time) CommandResul
 }
 
 func (e *InstrumentEngine) handlePriceTick(cmd Command, now time.Time) CommandResult {
-	e.lastSeq++
-	seq := e.lastSeq
-
 	res := CommandResult{
-		CommandID:      cmd.CommandID,
-		CommandType:    cmd.Type,
-		SequenceNumber: seq,
-		Accepted:       true,
+		CommandID:   cmd.CommandID,
+		CommandType: cmd.Type,
+		Accepted:    true,
 	}
 	if cmd.LastPriceMinor > 0 {
 		e.lastMarketPrice = cmd.LastPriceMinor
@@ -697,6 +804,13 @@ func (e *InstrumentEngine) handlePriceTick(cmd Command, now time.Time) CommandRe
 		}
 	}
 
+	// Only allocate a sequence number when the price tick triggers or expires orders
+	// (idle ticks are not persisted to matching_commands, so skipping sequence prevents replay divergence).
+	if len(res.OrderUpdates) > 0 || len(triggered) > 0 {
+		e.lastSeq++
+		res.SequenceNumber = e.lastSeq
+	}
+
 	for _, so := range triggered {
 		if so.OrderType == orderbook.OrderTypeStopMarket {
 			so.OrderType = orderbook.OrderTypeMarket
@@ -712,7 +826,7 @@ func (e *InstrumentEngine) handlePriceTick(cmd Command, now time.Time) CommandRe
 		subRes := CommandResult{
 			CommandID:      cmd.CommandID,
 			CommandType:    cmd.Type,
-			SequenceNumber: seq,
+			SequenceNumber: res.SequenceNumber,
 			Accepted:       true,
 		}
 		subRes = e.executeActiveOrder(so, &subRes, cmd.CommandID, now)
@@ -743,16 +857,21 @@ func (e *InstrumentEngine) rejectCommand(cmd Command, now time.Time, reason stri
 
 func (e *InstrumentEngine) rejectAtSeq(cmd Command, seq int64, now time.Time, reason string) CommandResult {
 	res := CommandResult{
-		CommandID:       cmd.CommandID,
-		CommandType:     cmd.Type,
-		SequenceNumber:  seq,
-		Accepted:        false,
-		OrderStatus:     StatusRejected,
-		RejectionReason: reason,
+		CommandID:         cmd.CommandID,
+		CommandType:       cmd.Type,
+		SequenceNumber:    seq,
+		Accepted:          false,
+		OrderStatus:       StatusRejected,
+		RemainingQuantity: cmd.Quantity,
+		RejectionReason:   reason,
 	}
-	e.appendEvent(&res, cmd.CommandID, cmd.OrderID, EventMatchingRejected, map[string]string{
-		"order_id": cmd.OrderID,
-		"reason":   reason,
+	e.appendEvent(&res, cmd.CommandID, cmd.OrderID, EventMatchingRejected, map[string]any{
+		"order_id":           cmd.OrderID,
+		"user_id":            cmd.UserID,
+		"status":             StatusRejected,
+		"filled_quantity":    int64(0),
+		"remaining_quantity": cmd.Quantity,
+		"reason":             reason,
 	}, now)
 	return res
 }
@@ -883,17 +1002,18 @@ func (e *InstrumentEngine) recordProcessed(cmdID string, res CommandResult) {
 
 func orderUpdateFromOrder(o *orderbook.RestingOrder, status, reason string) OrderUpdate {
 	return OrderUpdate{
-		OrderID:           o.OrderID,
-		UserID:            o.UserID,
-		AccountID:         o.AccountID,
-		InstrumentID:      o.InstrumentID,
-		Status:            status,
-		FilledQuantity:    o.FilledQuantity,
-		RemainingQuantity: o.RemainingQuantity,
-		AvgFillPriceMinor: avgPrice(o.CumulativeNotional, o.FilledQuantity),
-		PriceMinor:        o.PriceMinor,
-		Reason:            reason,
-		ReservationID:     o.ReservationID,
+		OrderID:                 o.OrderID,
+		UserID:                  o.UserID,
+		AccountID:               o.AccountID,
+		InstrumentID:            o.InstrumentID,
+		Status:                  status,
+		FilledQuantity:          o.FilledQuantity,
+		RemainingQuantity:       o.RemainingQuantity,
+		AvgFillPriceMinor:       avgPrice(o.CumulativeNotional, o.FilledQuantity),
+		CumulativeNotionalMinor: o.CumulativeNotional,
+		PriceMinor:              o.PriceMinor,
+		Reason:                  reason,
+		ReservationID:           o.ReservationID,
 	}
 }
 

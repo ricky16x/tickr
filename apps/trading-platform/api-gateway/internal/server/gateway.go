@@ -5,11 +5,14 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"tickr/apps/trading-platform/api-gateway/internal/ws"
@@ -54,6 +57,7 @@ type accountBalanceDTO struct {
 // NewGatewayHandler constructs the HTTP router enforcing auth and user isolation across Phase 3/4 endpoints.
 func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 	mux := http.NewServeMux()
+	tickets := newWSTicketStore(30*time.Second, 10000)
 	if cfg.Probe != nil {
 		mux.Handle("GET /healthz", cfg.Probe.Handler())
 		mux.Handle("GET /readyz", cfg.Probe.Handler())
@@ -66,23 +70,23 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 		mux.Handle("GET /metrics", cfg.Metrics.Handler())
 	}
 
+	mux.HandleFunc("POST /api/v1/ws/ticket", requireJWT(cfg.Tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
+		ticket := tickets.Issue(claims.UserID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ticket":             ticket,
+			"expires_in_seconds": 30,
+		})
+	}))
+
 	mux.HandleFunc("GET /ws/v1/market", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Hub == nil {
 			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "websocket hub unavailable")
 			return
 		}
-		userID := ""
-		if tok, hasTok := extractOptionalWSToken(r); hasTok {
-			if cfg.Tokens == nil {
-				writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication verifier unavailable")
-				return
-			}
-			claims, err := cfg.Tokens.VerifyAccessToken(tok)
-			if err != nil {
-				writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
-				return
-			}
-			userID = claims.UserID
+		userID, ok, errMsg := resolveOptionalWSUser(r, cfg.Tokens, tickets)
+		if !ok {
+			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", errMsg)
+			return
 		}
 		cfg.Hub.ServeWS(w, r, userID)
 	})
@@ -140,7 +144,7 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 	mux.HandleFunc("/api/v1/analytics", analyticsHandler)
 	mux.HandleFunc("/api/v1/analytics/", analyticsHandler)
 
-	privateWSHandler := requireAuthenticatedWS(cfg.Tokens, cfg.Hub)
+	privateWSHandler := requireAuthenticatedWS(cfg.Tokens, tickets, cfg.Hub)
 	mux.HandleFunc("GET /ws/v1/orders", privateWSHandler)
 	mux.HandleFunc("GET /ws/v1/portfolio", privateWSHandler)
 
@@ -150,6 +154,11 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 			return
 		}
 		depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
+		if depth <= 0 {
+			depth = 20
+		} else if depth > 500 {
+			depth = 500
+		}
 		resp, err := cfg.MatchingClient.GetBookSnapshot(r.Context(), &matchingv1.GetBookSnapshotRequest{
 			ExchangeId: r.PathValue("exchange"),
 			Symbol:     r.PathValue("symbol"),
@@ -273,24 +282,123 @@ func verifiedProxyHandler(tokens *pkgauth.TokenManager, proxy *httputil.ReverseP
 	})
 }
 
-func requireAuthenticatedWS(tokens *pkgauth.TokenManager, hub *ws.Hub) http.HandlerFunc {
+func requireAuthenticatedWS(tokens *pkgauth.TokenManager, tickets *wsTicketStore, hub *ws.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if hub == nil {
 			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "websocket hub unavailable")
 			return
 		}
-		tok, hasTok := extractOptionalWSToken(r)
-		if !hasTok || tokens == nil {
-			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		userID, ok, errMsg := resolveOptionalWSUser(r, tokens, tickets)
+		if !ok || userID == "" {
+			if errMsg == "" {
+				errMsg = "authentication required"
+			}
+			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", errMsg)
 			return
 		}
-		claims, err := tokens.VerifyAccessToken(tok)
-		if err != nil {
-			writeGatewayError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
-			return
-		}
-		hub.ServeWS(w, r, claims.UserID)
+		hub.ServeWS(w, r, userID)
 	}
+}
+
+func resolveOptionalWSUser(r *http.Request, tokens *pkgauth.TokenManager, tickets *wsTicketStore) (string, bool, string) {
+	if strings.TrimSpace(r.URL.Query().Get("token")) != "" {
+		return "", false, "query string JWT authentication is disabled; use Authorization header or /api/v1/ws/ticket"
+	}
+	if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
+		uid, ok := tickets.Consume(ticket)
+		if !ok {
+			return "", false, "invalid or expired websocket ticket"
+		}
+		return uid, true, ""
+	}
+	tok, hasTok := extractHeaderWSToken(r)
+	if !hasTok {
+		return "", true, ""
+	}
+	if tokens == nil {
+		return "", false, "authentication verifier unavailable"
+	}
+	claims, err := tokens.VerifyAccessToken(tok)
+	if err != nil {
+		return "", false, "invalid or expired token"
+	}
+	return claims.UserID, true, ""
+}
+
+func extractHeaderWSToken(r *http.Request) (string, bool) {
+	if tok, ok := pkgauth.ExtractBearerToken(r.Header.Get("Authorization")); ok {
+		return tok, true
+	}
+	for _, proto := range strings.Split(r.Header.Get("Sec-WebSocket-Protocol"), ",") {
+		p := strings.TrimSpace(proto)
+		if strings.HasPrefix(p, "bearer.") && len(p) > len("bearer.") {
+			return strings.TrimPrefix(p, "bearer."), true
+		}
+	}
+	return "", false
+}
+
+type wsTicketEntry struct {
+	userID    string
+	expiresAt time.Time
+}
+
+type wsTicketStore struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	maxSize int
+	entries map[string]wsTicketEntry
+}
+
+func newWSTicketStore(ttl time.Duration, maxSize int) *wsTicketStore {
+	if ttl <= 0 {
+		ttl = 30 * time.Second
+	}
+	if maxSize <= 0 {
+		maxSize = 10000
+	}
+	return &wsTicketStore{
+		ttl:     ttl,
+		maxSize: maxSize,
+		entries: make(map[string]wsTicketEntry),
+	}
+}
+
+func (s *wsTicketStore) Issue(userID string) string {
+	now := time.Now().UTC()
+	tok := uuid.NewString()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.entries) >= s.maxSize {
+		for k, v := range s.entries {
+			if now.After(v.expiresAt) {
+				delete(s.entries, k)
+			}
+		}
+		for len(s.entries) >= s.maxSize {
+			for k := range s.entries {
+				delete(s.entries, k)
+				break
+			}
+		}
+	}
+	s.entries[tok] = wsTicketEntry{userID: userID, expiresAt: now.Add(s.ttl)}
+	return tok
+}
+
+func (s *wsTicketStore) Consume(ticket string) (string, bool) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[ticket]
+	if !ok {
+		return "", false
+	}
+	delete(s.entries, ticket)
+	if now.After(entry.expiresAt) {
+		return "", false
+	}
+	return entry.userID, true
 }
 
 func requireJWT(tokens *pkgauth.TokenManager, next func(http.ResponseWriter, *http.Request, *pkgauth.TokenClaims)) http.HandlerFunc {
@@ -313,20 +421,21 @@ func requireJWT(tokens *pkgauth.TokenManager, next func(http.ResponseWriter, *ht
 	}
 }
 
-func extractOptionalWSToken(r *http.Request) (string, bool) {
-	if tok, ok := pkgauth.ExtractBearerToken(r.Header.Get("Authorization")); ok {
-		return tok, true
-	}
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
-		return q, true
-	}
-	return "", false
-}
-
 type verifiedUserIDCtxKey struct{}
+
+type requestIDCtxKey struct{}
 
 func sanitizeReverseProxy(target *url.URL) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   5 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ResponseHeaderTimeout: 15 * time.Second,
+			IdleConnTimeout:       60 * time.Second,
+			MaxIdleConnsPerHost:   64,
+		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
@@ -344,15 +453,32 @@ func sanitizeReverseProxy(target *url.URL) *httputil.ReverseProxy {
 
 func withGatewayHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+		if r.Body != nil && !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		}
+		reqID := sanitizeRequestID(r.Header.Get("X-Request-ID"))
 		if reqID == "" {
 			reqID = uuid.NewString()
-			r = r.Clone(context.WithValue(r.Context(), struct{}{}, reqID))
-			r.Header.Set("X-Request-ID", reqID)
 		}
+		r = r.Clone(context.WithValue(r.Context(), requestIDCtxKey{}, reqID))
+		r.Header.Set("X-Request-ID", reqID)
 		w.Header().Set("X-Request-ID", reqID)
 		next.ServeHTTP(w, r)
 	})
+}
+
+func sanitizeRequestID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 128 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return ""
+		}
+	}
+	return s
 }
 
 func writeGatewayError(w http.ResponseWriter, status int, code, msg string) {

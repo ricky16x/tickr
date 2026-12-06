@@ -5,6 +5,7 @@ package persistence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -12,10 +13,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"tickr/apps/trading-platform/matching-engine/internal/actors"
 	"tickr/apps/trading-platform/matching-engine/internal/matching"
 	"tickr/pkg/database"
 	"tickr/pkg/events"
 	"tickr/pkg/kafka"
+	"tickr/pkg/outbox"
 )
 
 const (
@@ -26,12 +29,14 @@ const (
 
 // PostgresStore persists matching state transitions, executions, snapshots, and outbox events in tickr_trading.
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	relay *outbox.Relay
 }
 
 // NewPostgresStore creates a PostgresStore backed by pool.
 func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
-	return &PostgresStore{pool: pool}
+	relay, _ := outbox.NewRelay(pool, outbox.Config{Table: "matching_outbox"})
+	return &PostgresStore{pool: pool, relay: relay}
 }
 
 // PersistCommandResult atomically writes command deduplication, generated trades, ordered events,
@@ -62,20 +67,30 @@ func (s *PostgresStore) PersistCommandResult(
 			cmdID = uuid.NewString()
 		}
 
-		tag, err := tx.Exec(ctx, `
+		var logOrdinal int64
+		err := tx.QueryRow(ctx, `
 			INSERT INTO matching_commands (
 				command_id, instrument_id, order_id, command_type, sequence_number, payload, result_payload, processed_at
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (command_id) DO NOTHING`,
+			ON CONFLICT (command_id) DO NOTHING
+			RETURNING log_ordinal`,
 			cmdID, cmd.InstrumentID, cmd.OrderID, cmd.Type, res.SequenceNumber, rawCmd, rawRes, res.ProcessedAt,
-		)
+		).Scan(&logOrdinal)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Command already durably persisted earlier; load stored result so actor can revert ghost state.
+			var rawStored []byte
+			if qErr := tx.QueryRow(ctx, `SELECT result_payload FROM matching_commands WHERE command_id = $1`, cmdID).Scan(&rawStored); qErr != nil {
+				return fmt.Errorf("load conflicting command %s: %w", cmdID, qErr)
+			}
+			var storedRes matching.CommandResult
+			if uErr := json.Unmarshal(rawStored, &storedRes); uErr != nil {
+				return fmt.Errorf("unmarshal conflicting command %s: %w", cmdID, uErr)
+			}
+			return &actors.DuplicateCommandError{StoredResult: storedRes}
+		}
 		if err != nil {
 			return fmt.Errorf("insert matching_command: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			// Command already durably persisted earlier; skip duplicate writes cleanly.
-			return nil
 		}
 
 		for _, tr := range res.Trades {
@@ -149,14 +164,15 @@ func (s *PostgresStore) PersistCommandResult(
 		}
 
 		if snapshot != nil {
+			snapshot.LastLogOrdinal = logOrdinal
 			rawSnap, err := json.Marshal(snapshot)
 			if err != nil {
 				return fmt.Errorf("marshal snapshot: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO order_book_snapshots (id, instrument_id, last_sequence, snapshot_payload, created_at)
-				VALUES ($1, $2, $3, $4, NOW())`,
-				uuid.NewString(), snapshot.InstrumentID, snapshot.LastSequence, rawSnap,
+				INSERT INTO order_book_snapshots (id, instrument_id, last_sequence, last_log_ordinal, snapshot_payload, created_at)
+				VALUES ($1, $2, $3, $4, $5, NOW())`,
+				uuid.NewString(), snapshot.InstrumentID, snapshot.LastSequence, snapshot.LastLogOrdinal, rawSnap,
 			); err != nil {
 				return fmt.Errorf("insert order_book_snapshot: %w", err)
 			}
@@ -165,17 +181,40 @@ func (s *PostgresStore) PersistCommandResult(
 	})
 }
 
+// LookupCommandResult fetches a durably persisted command result by command_id.
+func (s *PostgresStore) LookupCommandResult(ctx context.Context, commandID string) (matching.CommandResult, bool, error) {
+	if commandID == "" {
+		return matching.CommandResult{}, false, nil
+	}
+	var rawRes []byte
+	err := s.pool.QueryRow(ctx, `SELECT result_payload FROM matching_commands WHERE command_id = $1`, commandID).Scan(&rawRes)
+	if err == pgx.ErrNoRows {
+		return matching.CommandResult{}, false, nil
+	}
+	if err != nil {
+		return matching.CommandResult{}, false, err
+	}
+	var res matching.CommandResult
+	if err := json.Unmarshal(rawRes, &res); err != nil {
+		return matching.CommandResult{}, false, err
+	}
+	return res, true, nil
+}
+
 // SaveSnapshots writes current snapshots explicitly (e.g., on clean shutdown).
 func (s *PostgresStore) SaveSnapshots(ctx context.Context, snaps []matching.EngineSnapshot) error {
 	for _, snap := range snaps {
+		if snap.LastLogOrdinal == 0 {
+			_ = s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(log_ordinal), 0) FROM matching_commands WHERE instrument_id = $1`, snap.InstrumentID).Scan(&snap.LastLogOrdinal)
+		}
 		rawSnap, err := json.Marshal(snap)
 		if err != nil {
 			return err
 		}
 		if _, err := s.pool.Exec(ctx, `
-			INSERT INTO order_book_snapshots (id, instrument_id, last_sequence, snapshot_payload, created_at)
-			VALUES ($1, $2, $3, $4, NOW())`,
-			uuid.NewString(), snap.InstrumentID, snap.LastSequence, rawSnap,
+			INSERT INTO order_book_snapshots (id, instrument_id, last_sequence, last_log_ordinal, snapshot_payload, created_at)
+			VALUES ($1, $2, $3, $4, $5, NOW())`,
+			uuid.NewString(), snap.InstrumentID, snap.LastSequence, snap.LastLogOrdinal, rawSnap,
 		); err != nil {
 			return err
 		}
@@ -183,89 +222,42 @@ func (s *PostgresStore) SaveSnapshots(ctx context.Context, snaps []matching.Engi
 	return nil
 }
 
-// PublishPendingOutbox publishes up to batchSize pending matching_outbox records to Kafka.
-func (s *PostgresStore) PublishPendingOutbox(ctx context.Context, producer *kafka.Producer, batchSize int) (int, error) {
-	if producer == nil {
-		return 0, nil
+// PruneCommandHistory bounds matching_commands and order_book_snapshots growth while retaining
+// at least keepRecentBuffer commands below each instrument's latest persisted snapshot.
+func (s *PostgresStore) PruneCommandHistory(ctx context.Context, keepRecentBuffer int64, keepSnapshots int) (int64, error) {
+	if keepRecentBuffer < 10000 {
+		keepRecentBuffer = 20000
 	}
-	if batchSize <= 0 {
-		batchSize = 50
+	if keepSnapshots <= 0 {
+		keepSnapshots = 5
 	}
-
-	type outboxRow struct {
-		id         string
-		topic      string
-		partKey    string
-		payload    []byte
-		retryCount int
-	}
-
-	var rowsData []outboxRow
-	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id, topic, partition_key, payload, retry_count
-			FROM matching_outbox
-			WHERE status = 'PENDING' AND next_attempt_at <= NOW()
-			ORDER BY created_at ASC
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED`, batchSize)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-
-		for rows.Next() {
-			var r outboxRow
-			if err := rows.Scan(&r.id, &r.topic, &r.partKey, &r.payload, &r.retryCount); err != nil {
-				return err
-			}
-			rowsData = append(rowsData, r)
-		}
-		return rows.Err()
-	})
+	tag, err := s.pool.Exec(ctx, `
+		WITH latest AS (
+			SELECT instrument_id, MAX(last_log_ordinal) AS max_ord
+			FROM order_book_snapshots
+			WHERE last_log_ordinal > 0
+			GROUP BY instrument_id
+		)
+		DELETE FROM matching_commands mc
+		USING latest l
+		WHERE mc.instrument_id = l.instrument_id
+		  AND mc.log_ordinal < l.max_ord - $1`, keepRecentBuffer)
 	if err != nil {
 		return 0, err
 	}
-
-	published := 0
-	for _, r := range rowsData {
-		var env events.Envelope
-		if err := json.Unmarshal(r.payload, &env); err != nil {
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE matching_outbox SET status = 'FAILED', last_error = $2 WHERE id = $1`,
-				r.id, err.Error(),
-			)
-			continue
-		}
-		if err := producer.Publish(ctx, r.topic, r.partKey, env); err != nil {
-			backoffSec := min(1<<(min(r.retryCount, 5)), 30)
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE matching_outbox
-				SET retry_count = retry_count + 1,
-				    last_error = $2,
-				    next_attempt_at = NOW() + ($3 * INTERVAL '1 second')
-				WHERE id = $1`,
-				r.id, err.Error(), backoffSec,
-			)
-			continue
-		}
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE matching_outbox SET status = 'PUBLISHED', published_at = NOW(), last_error = '' WHERE id = $1`,
-			r.id,
-		); err == nil {
-			published++
-		}
-	}
-	return published, nil
+	_, _ = s.pool.Exec(ctx, `
+		WITH ranked AS (
+			SELECT id, ROW_NUMBER() OVER (PARTITION BY instrument_id ORDER BY last_log_ordinal DESC, last_sequence DESC, created_at DESC) AS rn
+			FROM order_book_snapshots
+		)
+		DELETE FROM order_book_snapshots WHERE id IN (SELECT id FROM ranked WHERE rn > $1)`, keepSnapshots)
+	return tag.RowsAffected(), nil
 }
 
-// RunOutboxRelay polls matching_outbox reliably until ctx is cancelled.
-func (s *PostgresStore) RunOutboxRelay(ctx context.Context, producer *kafka.Producer, interval time.Duration, log *slog.Logger) {
-	if producer == nil {
-		return
-	}
+// RunRetentionPruner periodically prunes old compacted matching_commands and surplus snapshots.
+func (s *PostgresStore) RunRetentionPruner(ctx context.Context, interval time.Duration, log *slog.Logger) {
 	if interval <= 0 {
-		interval = 100 * time.Millisecond
+		interval = 5 * time.Minute
 	}
 	if log == nil {
 		log = slog.Default()
@@ -278,11 +270,38 @@ func (s *PostgresStore) RunOutboxRelay(ctx context.Context, producer *kafka.Prod
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := s.PublishPendingOutbox(ctx, producer, 50); err != nil && ctx.Err() == nil {
-				log.Warn("matching outbox relay error", "error", err)
+			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err := s.PruneCommandHistory(pCtx, 20000, 5)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Warn("matching retention pruner error", "error", err)
 			}
 		}
 	}
+}
+
+// PublishPendingOutbox publishes up to batchSize pending matching_outbox records to Kafka via shared pkg/outbox.
+func (s *PostgresStore) PublishPendingOutbox(ctx context.Context, producer *kafka.Producer, batchSize int) (int, error) {
+	r := s.relay
+	if r == nil {
+		var err error
+		if r, err = outbox.NewRelay(s.pool, outbox.Config{Table: "matching_outbox"}); err != nil {
+			return 0, err
+		}
+	}
+	return r.PublishPending(ctx, producer, batchSize)
+}
+
+// RunOutboxRelay polls matching_outbox reliably until ctx is cancelled.
+func (s *PostgresStore) RunOutboxRelay(ctx context.Context, producer *kafka.Producer, interval time.Duration, log *slog.Logger) {
+	r := s.relay
+	if r == nil {
+		var err error
+		if r, err = outbox.NewRelay(s.pool, outbox.Config{Table: "matching_outbox"}); err != nil {
+			return
+		}
+	}
+	r.Run(ctx, producer, interval, log)
 }
 
 func outboxTopicForEvent(eventType string) string {

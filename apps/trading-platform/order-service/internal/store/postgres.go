@@ -21,6 +21,7 @@ import (
 	apperrors "tickr/pkg/errors"
 	"tickr/pkg/events"
 	"tickr/pkg/kafka"
+	"tickr/pkg/outbox"
 )
 
 const (
@@ -35,6 +36,7 @@ type IdempotencyRecord struct {
 	OrderID         string
 	ResponseStatus  int
 	ResponsePayload []byte
+	Attempt         int
 }
 
 // ListOrdersFilter defines user-scoped filtering and pagination for GET /api/v1/orders.
@@ -86,158 +88,16 @@ func (s *PostgresOrderStore) FindTradingAccount(ctx context.Context, userID, acc
 	return out, nil
 }
 
-// GetAvailableShares returns total and currently reserved shares for accountID + instrumentID.
-func (s *PostgresOrderStore) GetAvailableShares(ctx context.Context, accountID, instrumentID string) (totalQty int64, reservedQty int64, err error) {
-	err = s.pool.QueryRow(ctx, `
-		SELECT total_quantity, reserved_quantity
-		FROM positions
-		WHERE account_id = $1 AND instrument_id = $2`,
-		accountID, instrumentID,
-	).Scan(&totalQty, &reservedQty)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil
-	}
-	return totalQty, reservedQty, err
-}
-
-// ReserveSecurities atomically reserves qty shares inside positions + security_reservations.
-func (s *PostgresOrderStore) ReserveSecurities(
-	ctx context.Context,
-	idempotencyKey, accountID, userID, instrumentID, orderID string,
-	qty int64,
-) (string, error) {
-	if qty <= 0 {
-		return "", apperrors.New(apperrors.CodeInvalidArgument, "security reservation quantity must be positive")
-	}
-	var resID string
-	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var existingID string
-		err := tx.QueryRow(ctx, `SELECT id FROM security_reservations WHERE idempotency_key = $1`, idempotencyKey).Scan(&existingID)
-		if err == nil {
-			resID = existingID
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
-		var totalQty, reservedQty int64
-		err = tx.QueryRow(ctx, `
-			SELECT total_quantity, reserved_quantity
-			FROM positions
-			WHERE account_id = $1 AND instrument_id = $2
-			FOR UPDATE`, accountID, instrumentID,
-		).Scan(&totalQty, &reservedQty)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apperrors.New(apperrors.CodeConflict, "insufficient securities available to sell")
-		}
-		if err != nil {
-			return err
-		}
-		if totalQty-reservedQty < qty {
-			return apperrors.New(apperrors.CodeConflict, "insufficient unreserved securities available to sell")
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE positions
-			SET reserved_quantity = reserved_quantity + $3, updated_at = NOW()
-			WHERE account_id = $1 AND instrument_id = $2`,
-			accountID, instrumentID, qty,
-		); err != nil {
-			return err
-		}
-
-		resID = uuid.NewString()
-		_, err = tx.Exec(ctx, `
-			INSERT INTO security_reservations (
-				id, idempotency_key, account_id, user_id, instrument_id, reference_id,
-				original_quantity, remaining_quantity, settled_quantity, status
-			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 0, 'ACTIVE')`,
-			resID, idempotencyKey, accountID, userID, instrumentID, orderID, qty,
-		)
-		return err
-	})
-	return resID, err
-}
-
-// ReleaseSecurities releases unused or cancelled reserved share quantities back to available holdings.
-func (s *PostgresOrderStore) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
-	if strings.TrimSpace(reservationID) == "" {
-		return nil
-	}
-	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var acctID, instID, status string
-		var remQty, settledQty int64
-		err := tx.QueryRow(ctx, `
-			SELECT account_id, instrument_id, remaining_quantity, settled_quantity, status
-			FROM security_reservations
-			WHERE id = $1
-			FOR UPDATE`, reservationID,
-		).Scan(&acctID, &instID, &remQty, &settledQty, &status)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if remQty == 0 || status == "RELEASED" || status == "EXPIRED" || status == "SETTLED" {
-			return nil
-		}
-
-		releaseAmt := qty
-		if releaseAmt <= 0 || releaseAmt > remQty {
-			releaseAmt = remQty
-		}
-
-		var dummy int64
-		if err := tx.QueryRow(ctx, `
-			SELECT reserved_quantity FROM positions
-			WHERE account_id = $1 AND instrument_id = $2
-			FOR UPDATE`, acctID, instID,
-		).Scan(&dummy); err != nil {
-			return err
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE positions
-			SET reserved_quantity = GREATEST(0, reserved_quantity - $3), updated_at = NOW()
-			WHERE account_id = $1 AND instrument_id = $2`,
-			acctID, instID, releaseAmt,
-		); err != nil {
-			return err
-		}
-
-		newRem := remQty - releaseAmt
-		newStatus := status
-		if newRem == 0 {
-			if expire {
-				newStatus = "EXPIRED"
-			} else if settledQty > 0 {
-				newStatus = "PARTIALLY_SETTLED"
-			} else {
-				newStatus = "RELEASED"
-			}
-		}
-		_, err = tx.Exec(ctx, `
-			UPDATE security_reservations
-			SET remaining_quantity = $2, status = $3, updated_at = NOW()
-			WHERE id = $1`,
-			reservationID, newRem, newStatus,
-		)
-		return err
-	})
-}
-
-// BeginIdempotency atomically claims (user_id, idempotency_key) or returns an existing state/conflict.
+// BeginIdempotency atomically claims (user_id, idempotency_key) or returns an existing state/conflict,
+// reclaiming stale IN_PROGRESS leases after 30s and permitting retries for transient >= 500 failures.
 func (s *PostgresOrderStore) BeginIdempotency(ctx context.Context, userID, key, requestHash string) (IdempotencyRecord, error) {
 	var rec IdempotencyRecord
 	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO order_idempotency_keys (
-				user_id, idempotency_key, request_hash, processing_state
+				user_id, idempotency_key, request_hash, processing_state, attempt
 			)
-			VALUES ($1, $2, $3, 'IN_PROGRESS')
+			VALUES ($1, $2, $3, 'IN_PROGRESS', 1)
 			ON CONFLICT (user_id, idempotency_key) DO NOTHING`,
 			userID, key, requestHash,
 		)
@@ -245,20 +105,21 @@ func (s *PostgresOrderStore) BeginIdempotency(ctx context.Context, userID, key, 
 			return err
 		}
 		if tag.RowsAffected() == 1 {
-			rec = IdempotencyRecord{State: "NEW"}
+			rec = IdempotencyRecord{State: "NEW", Attempt: 1}
 			return nil
 		}
 
 		var storedHash, procState string
 		var orderID *string
-		var respStatus int
+		var respStatus, attempt int
 		var respPayload []byte
+		var updatedAt time.Time
 		if err := tx.QueryRow(ctx, `
-			SELECT request_hash, order_id, processing_state, response_status, response_payload
+			SELECT request_hash, order_id, processing_state, response_status, response_payload, attempt, updated_at
 			FROM order_idempotency_keys
 			WHERE user_id = $1 AND idempotency_key = $2
 			FOR UPDATE`, userID, key,
-		).Scan(&storedHash, &orderID, &procState, &respStatus, &respPayload); err != nil {
+		).Scan(&storedHash, &orderID, &procState, &respStatus, &respPayload, &attempt, &updatedAt); err != nil {
 			return err
 		}
 
@@ -269,9 +130,35 @@ func (s *PostgresOrderStore) BeginIdempotency(ctx context.Context, userID, key, 
 		if orderID != nil {
 			rec.OrderID = *orderID
 		}
+		if procState == "IN_PROGRESS" && time.Since(updatedAt) > 30*time.Second {
+			if _, err := tx.Exec(ctx, `
+				UPDATE order_idempotency_keys SET updated_at = NOW() WHERE user_id = $1 AND idempotency_key = $2`,
+				userID, key,
+			); err != nil {
+				return err
+			}
+			rec.State = "NEW"
+			rec.Attempt = max(1, attempt)
+			return nil
+		}
+		if procState == "FAILED" && respStatus >= 500 {
+			nextAttempt := max(1, attempt) + 1
+			if _, err := tx.Exec(ctx, `
+				UPDATE order_idempotency_keys
+				SET processing_state = 'IN_PROGRESS', attempt = $3, updated_at = NOW()
+				WHERE user_id = $1 AND idempotency_key = $2`,
+				userID, key, nextAttempt,
+			); err != nil {
+				return err
+			}
+			rec.State = "NEW"
+			rec.Attempt = nextAttempt
+			return nil
+		}
 		rec.State = procState
 		rec.ResponseStatus = respStatus
 		rec.ResponsePayload = respPayload
+		rec.Attempt = max(1, attempt)
 		return nil
 	})
 	return rec, err
@@ -579,95 +466,22 @@ func (s *PostgresOrderStore) ListOrders(ctx context.Context, f ListOrdersFilter)
 	return items, total, err
 }
 
-// PublishPendingOutbox reads pending order_outbox events and publishes them reliably to Kafka.
+// PublishPendingOutbox reads pending order_outbox events and publishes them reliably via shared pkg/outbox.
 func (s *PostgresOrderStore) PublishPendingOutbox(ctx context.Context, producer *kafka.Producer, batchSize int) (int, error) {
-	if producer == nil {
-		return 0, nil
-	}
-	if batchSize <= 0 {
-		batchSize = 50
-	}
-	type outboxRow struct {
-		id         string
-		topic      string
-		partKey    string
-		payload    []byte
-		retryCount int
-	}
-	var batch []outboxRow
-	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id, topic, partition_key, payload, retry_count
-			FROM order_outbox
-			WHERE status = 'PENDING' AND next_attempt_at <= NOW()
-			ORDER BY created_at ASC
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED`, batchSize)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var r outboxRow
-			if err := rows.Scan(&r.id, &r.topic, &r.partKey, &r.payload, &r.retryCount); err != nil {
-				return err
-			}
-			batch = append(batch, r)
-		}
-		return rows.Err()
-	})
+	r, err := outbox.NewRelay(s.pool, outbox.Config{Table: "order_outbox"})
 	if err != nil {
 		return 0, err
 	}
-
-	published := 0
-	for _, r := range batch {
-		var env events.Envelope
-		if err := json.Unmarshal(r.payload, &env); err != nil {
-			_, _ = s.pool.Exec(ctx, `UPDATE order_outbox SET status = 'FAILED', last_error = $2 WHERE id = $1`, r.id, err.Error())
-			continue
-		}
-		if err := producer.Publish(ctx, r.topic, r.partKey, env); err != nil {
-			backoffSec := min(1<<(min(r.retryCount, 5)), 30)
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE order_outbox
-				SET retry_count = retry_count + 1,
-				    last_error = $2,
-				    next_attempt_at = NOW() + ($3 * INTERVAL '1 second')
-				WHERE id = $1`, r.id, err.Error(), backoffSec)
-			continue
-		}
-		if _, err := s.pool.Exec(ctx, `UPDATE order_outbox SET status = 'PUBLISHED', published_at = NOW(), last_error = '' WHERE id = $1`, r.id); err == nil {
-			published++
-		}
-	}
-	return published, nil
+	return r.PublishPending(ctx, producer, batchSize)
 }
 
 // RunOutboxRelay polls order_outbox periodically until ctx is cancelled.
 func (s *PostgresOrderStore) RunOutboxRelay(ctx context.Context, producer *kafka.Producer, interval time.Duration, log *slog.Logger) {
-	if producer == nil {
+	r, err := outbox.NewRelay(s.pool, outbox.Config{Table: "order_outbox"})
+	if err != nil {
 		return
 	}
-	if interval <= 0 {
-		interval = 100 * time.Millisecond
-	}
-	if log == nil {
-		log = slog.Default()
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if _, err := s.PublishPendingOutbox(ctx, producer, 50); err != nil && ctx.Err() == nil {
-				log.Warn("order outbox relay error", "error", err)
-			}
-		}
-	}
+	r.Run(ctx, producer, interval, log)
 }
 
 const orderSelectCols = `
@@ -733,4 +547,97 @@ func (s *PostgresOrderStore) EnqueueOutboxEvent(ctx context.Context, topic, part
 	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		return insertOutboxTx(ctx, tx, topic, partKey, eventType, aggID, corrID, causID, payload)
 	})
+}
+
+// EnqueueReleaseTask durably queues a reservation release task once per order.
+// Returns (true, nil) if the task was already completed previously.
+func (s *PostgresOrderStore) EnqueueReleaseTask(ctx context.Context, task domain.ReleaseTask) (bool, error) {
+	if strings.TrimSpace(task.OrderID) == "" || strings.TrimSpace(task.ReservationID) == "" {
+		return true, nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO order_release_tasks (
+			order_id, user_id, account_id, side, currency, reservation_id,
+			correlation_id, release_amount_minor, expire, idempotency_key,
+			status, next_attempt_at
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', NOW())
+		ON CONFLICT (order_id) DO NOTHING`,
+		task.OrderID, task.UserID, task.AccountID, task.Side, task.Currency, task.ReservationID,
+		task.CorrelationID, task.ReleaseAmountMinor, task.Expire, task.IdempotencyKey,
+	)
+	if err != nil {
+		return false, err
+	}
+	var status string
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM order_release_tasks WHERE order_id = $1`, task.OrderID).Scan(&status); err != nil {
+		return false, err
+	}
+	return status == "DONE", nil
+}
+
+// ClaimPendingReleaseTasks claims due reservation release tasks with SKIP LOCKED.
+func (s *PostgresOrderStore) ClaimPendingReleaseTasks(ctx context.Context, limit int) ([]domain.ReleaseTask, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	var out []domain.ReleaseTask
+	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT order_id, user_id, account_id, side, currency, reservation_id,
+			       correlation_id, release_amount_minor, expire, idempotency_key
+			FROM order_release_tasks
+			WHERE status = 'PENDING' AND next_attempt_at <= NOW()
+			ORDER BY next_attempt_at ASC
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED`, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		var claimedIDs []string
+		for rows.Next() {
+			var t domain.ReleaseTask
+			if err := rows.Scan(
+				&t.OrderID, &t.UserID, &t.AccountID, &t.Side, &t.Currency, &t.ReservationID,
+				&t.CorrelationID, &t.ReleaseAmountMinor, &t.Expire, &t.IdempotencyKey,
+			); err != nil {
+				return err
+			}
+			out = append(out, t)
+			claimedIDs = append(claimedIDs, t.OrderID)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, oid := range claimedIDs {
+			if _, err := tx.Exec(ctx, `
+				UPDATE order_release_tasks
+				SET attempts = attempts + 1, next_attempt_at = NOW() + INTERVAL '5 seconds', updated_at = NOW()
+				WHERE order_id = $1`, oid); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// CompleteReleaseTask marks a queued release task as DONE.
+func (s *PostgresOrderStore) CompleteReleaseTask(ctx context.Context, orderID string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE order_release_tasks
+		SET status = 'DONE', last_error = '', completed_at = NOW(), updated_at = NOW()
+		WHERE order_id = $1`, orderID)
+	return err
+}
+
+// RescheduleReleaseTask records a transient release failure for a future sweep attempt.
+func (s *PostgresOrderStore) RescheduleReleaseTask(ctx context.Context, orderID string, nextAttempt time.Time, lastErr string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE order_release_tasks
+		SET last_error = $2, next_attempt_at = $3, updated_at = NOW()
+		WHERE order_id = $1 AND status = 'PENDING'`, orderID, lastErr, nextAttempt)
+	return err
 }

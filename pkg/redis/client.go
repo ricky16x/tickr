@@ -108,16 +108,27 @@ func (c *Client) Delete(ctx context.Context, keys ...string) error {
 	return c.raw.Del(ctx, keys...).Err()
 }
 
+var rateLimitScript = goredis.NewScript(`
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+	redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
+end
+return current
+`)
+
 // AllowRateLimit increments a fixed-window counter and returns whether the request is within limit.
+// The expiration is set atomically only when creating a new window counter so retries do not extend it.
 func (c *Client) AllowRateLimit(ctx context.Context, key string, limit int64, window time.Duration) (bool, error) {
 	if limit <= 0 || window <= 0 {
 		return false, fmt.Errorf("limit and window must be positive")
 	}
-	pipe := c.raw.TxPipeline()
-	incr := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, window)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return false, fmt.Errorf("rate limit pipeline: %w", err)
+	ttlMs := window.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
 	}
-	return incr.Val() <= limit, nil
+	count, err := rateLimitScript.Run(ctx, c.raw, []string{key}, ttlMs).Int64()
+	if err != nil {
+		return false, fmt.Errorf("rate limit script: %w", err)
+	}
+	return count <= limit, nil
 }

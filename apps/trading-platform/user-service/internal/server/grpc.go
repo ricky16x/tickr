@@ -43,16 +43,20 @@ func (g *GRPCServer) GetProfile(ctx context.Context, req *userv1.GetProfileReque
 	}, nil
 }
 
-// VerifyAccessToken validates a bearer JWT for internal downstream services.
-func (g *GRPCServer) VerifyAccessToken(_ context.Context, req *userv1.VerifyAccessTokenRequest) (*userv1.VerifyAccessTokenResponse, error) {
+// VerifyAccessToken validates a bearer JWT and re-verifies live user status and roles.
+func (g *GRPCServer) VerifyAccessToken(ctx context.Context, req *userv1.VerifyAccessTokenRequest) (*userv1.VerifyAccessTokenResponse, error) {
 	claims, err := g.tokens.VerifyAccessToken(req.GetAccessToken())
 	if err != nil {
 		return &userv1.VerifyAccessTokenResponse{Valid: false}, nil
 	}
+	rec, pErr := g.store.GetUserProfile(ctx, claims.UserID)
+	if pErr != nil || rec.Status != "ACTIVE" {
+		return &userv1.VerifyAccessTokenResponse{Valid: false}, nil
+	}
 	return &userv1.VerifyAccessTokenResponse{
 		Valid:  true,
-		UserId: claims.UserID,
-		Email:  claims.Email,
-		Roles:  claims.Roles,
+		UserId: rec.ID,
+		Email:  rec.Email,
+		Roles:  rec.Roles,
 	}, nil
 }

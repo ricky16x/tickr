@@ -11,6 +11,13 @@ function wsBase() {
   return `${proto}://${window.location.hostname}:8080`;
 }
 
+function httpBase() {
+  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+  if (typeof window === "undefined") return "";
+  const proto = window.location.protocol === "https:" ? "https" : "http";
+  return `${proto}://${window.location.hostname}:8080`;
+}
+
 /**
  * Managed WebSocket: exponential-backoff reconnect, and inbound frames are queued
  * then flushed once per animation frame (~16ms) so a tick burst causes one render pass.
@@ -54,7 +61,7 @@ export class ManagedSocket {
     if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(obj));
   }
 
-  _connect() {
+  async _connect() {
     if (this.closed) return;
     let url = `${wsBase()}${this.path}`;
     if (this.needsAuth) {
@@ -64,7 +71,21 @@ export class ManagedSocket {
         this._retry = setTimeout(() => this._connect(), 2000);
         return;
       }
-      url += `?token=${encodeURIComponent(tok)}`;
+      try {
+        const res = await fetch(`${httpBase()}/api/v1/ws/ticket`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        if (!res.ok) throw new Error("ticket_failed");
+        const data = await res.json();
+        if (!data?.ticket || this.closed) throw new Error("empty_ticket");
+        url += `?ticket=${encodeURIComponent(data.ticket)}`;
+      } catch {
+        if (this.closed) return;
+        const delay = Math.min(250 * 2 ** this.attempt++, 8000);
+        this._retry = setTimeout(() => this._connect(), delay);
+        return;
+      }
     }
     this.stats.set((s) => ({ ...s, state: this.attempt ? "reconnecting" : "connecting" }));
     const ws = new WebSocket(url);

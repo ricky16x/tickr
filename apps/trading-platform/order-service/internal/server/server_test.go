@@ -19,30 +19,38 @@ import (
 	"tickr/apps/trading-platform/order-service/internal/store"
 	pkgauth "tickr/pkg/auth"
 	apperrors "tickr/pkg/errors"
+	"tickr/pkg/events"
 	"tickr/pkg/money"
 	commonv1 "tickr/shared/gen/go/common/v1"
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+type memReleaseEntry struct {
+	task domain.ReleaseTask
+	done bool
+}
+
 type memOrderStore struct {
-	mu      sync.Mutex
-	idem    map[string]store.IdempotencyRecord
-	idemFP  map[string]string
-	orders  map[string]domain.Order
-	events  map[string][]domain.OrderEvent
-	secHold map[string]int64
+	mu       sync.Mutex
+	idem     map[string]store.IdempotencyRecord
+	idemFP   map[string]string
+	orders   map[string]domain.Order
+	events   map[string][]domain.OrderEvent
+	releases map[string]memReleaseEntry
 }
 
 func newMemOrderStore() *memOrderStore {
 	return &memOrderStore{
-		idem:    make(map[string]store.IdempotencyRecord),
-		idemFP:  make(map[string]string),
-		orders:  make(map[string]domain.Order),
-		events:  make(map[string][]domain.OrderEvent),
-		secHold: make(map[string]int64),
+		idem:     make(map[string]store.IdempotencyRecord),
+		idemFP:   make(map[string]string),
+		orders:   make(map[string]domain.Order),
+		events:   make(map[string][]domain.OrderEvent),
+		releases: make(map[string]memReleaseEntry),
 	}
 }
 
@@ -54,11 +62,16 @@ func (m *memOrderStore) BeginIdempotency(_ context.Context, userID, key, hash st
 		if m.idemFP[k] != hash {
 			return store.IdempotencyRecord{State: "CONFLICT"}, nil
 		}
+		if rec.State == "FAILED" && rec.ResponseStatus >= 500 {
+			nextAttempt := max(1, rec.Attempt) + 1
+			m.idem[k] = store.IdempotencyRecord{State: "IN_PROGRESS", Attempt: nextAttempt}
+			return store.IdempotencyRecord{State: "NEW", Attempt: nextAttempt}, nil
+		}
 		return rec, nil
 	}
-	m.idem[k] = store.IdempotencyRecord{State: "IN_PROGRESS"}
+	m.idem[k] = store.IdempotencyRecord{State: "IN_PROGRESS", Attempt: 1}
 	m.idemFP[k] = hash
-	return store.IdempotencyRecord{State: "NEW"}, nil
+	return store.IdempotencyRecord{State: "NEW", Attempt: 1}, nil
 }
 
 func (m *memOrderStore) CompleteIdempotency(_ context.Context, userID, key, orderID string, status int, payload any) error {
@@ -75,7 +88,8 @@ func (m *memOrderStore) FailIdempotency(_ context.Context, userID, key string, s
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	raw, _ := json.Marshal(payload)
-	m.idem[userID+":"+key] = store.IdempotencyRecord{State: "FAILED", ResponseStatus: status, ResponsePayload: raw}
+	prev := m.idem[userID+":"+key]
+	m.idem[userID+":"+key] = store.IdempotencyRecord{State: "FAILED", ResponseStatus: status, ResponsePayload: raw, Attempt: max(1, prev.Attempt)}
 }
 
 func (m *memOrderStore) CreateAcceptedOrderWithOutbox(_ context.Context, ord domain.Order) error {
@@ -119,18 +133,27 @@ func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStat
 	return ord, nil
 }
 
-func (m *memOrderStore) ReserveSecurities(_ context.Context, _, _, _, _, _ string, qty int64) (string, error) {
+type fakeSecurities struct {
+	mu      sync.Mutex
+	secHold map[string]int64
+}
+
+func newFakeSecurities() *fakeSecurities {
+	return &fakeSecurities{secHold: make(map[string]int64)}
+}
+
+func (f *fakeSecurities) ReserveSecurities(_ context.Context, _, _, _, _, _ string, qty int64) (string, error) {
 	id := "sec-" + uuid.NewString()
-	m.mu.Lock()
-	m.secHold[id] = qty
-	m.mu.Unlock()
+	f.mu.Lock()
+	f.secHold[id] = qty
+	f.mu.Unlock()
 	return id, nil
 }
 
-func (m *memOrderStore) ReleaseSecurities(_ context.Context, resID string, qty int64, _ bool) error {
-	m.mu.Lock()
-	m.secHold[resID] -= qty
-	m.mu.Unlock()
+func (f *fakeSecurities) ReleaseSecurities(_ context.Context, resID string, qty int64, _ bool) error {
+	f.mu.Lock()
+	f.secHold[resID] -= qty
+	f.mu.Unlock()
 	return nil
 }
 
@@ -157,6 +180,45 @@ func (m *memOrderStore) ListOrders(_ context.Context, f store.ListOrdersFilter) 
 		}
 	}
 	return out, len(out), nil
+}
+
+func (m *memOrderStore) EnqueueReleaseTask(_ context.Context, task domain.ReleaseTask) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur, ok := m.releases[task.OrderID]; ok {
+		return cur.done, nil
+	}
+	m.releases[task.OrderID] = memReleaseEntry{task: task}
+	return false, nil
+}
+
+func (m *memOrderStore) ClaimPendingReleaseTasks(_ context.Context, limit int) ([]domain.ReleaseTask, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []domain.ReleaseTask
+	for _, entry := range m.releases {
+		if !entry.done {
+			out = append(out, entry.task)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (m *memOrderStore) CompleteReleaseTask(_ context.Context, orderID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cur, ok := m.releases[orderID]; ok {
+		cur.done = true
+		m.releases[orderID] = cur
+	}
+	return nil
+}
+
+func (m *memOrderStore) RescheduleReleaseTask(_ context.Context, _ string, _ time.Time, _ string) error {
+	return nil
 }
 
 type fakeRisk struct{}
@@ -202,6 +264,10 @@ func (f *fakeMatching) EnqueueCommand(_ context.Context, req *matchingv1.Enqueue
 	return &matchingv1.EnqueueCommandResponse{
 		CommandId: req.GetCommandId(), Accepted: true, OrderStatus: domain.StatusOpen, RemainingQuantity: req.GetQuantity(),
 	}, nil
+}
+
+func (f *fakeMatching) GetCommandResult(_ context.Context, req *matchingv1.GetCommandResultRequest, _ ...grpc.CallOption) (*matchingv1.EnqueueCommandResponse, error) {
+	return nil, status.Errorf(codes.NotFound, "command %s not found", req.GetCommandId())
 }
 
 func TestOrderHTTPIdempotencyAuthOwnershipAndCancellation(t *testing.T) {
@@ -289,4 +355,181 @@ func TestOrderHTTPIdempotencyAuthOwnershipAndCancellation(t *testing.T) {
 
 	// Verify money package error isn't shadowed
 	_ = errors.Is(money.ErrInvalidDecimal, money.ErrInvalidDecimal)
+}
+
+type trackingLedger struct {
+	ledgerv1.LedgerServiceClient
+	mu              sync.Mutex
+	lastReserveKey  string
+	releaseCalls    int
+	failNextRelease bool
+}
+
+func (l *trackingLedger) ReserveFunds(_ context.Context, req *ledgerv1.ReserveFundsRequest, _ ...grpc.CallOption) (*ledgerv1.ReserveFundsResponse, error) {
+	l.mu.Lock()
+	l.lastReserveKey = req.GetIdempotencyKey()
+	l.mu.Unlock()
+	return &ledgerv1.ReserveFundsResponse{ReservationId: "res-" + req.GetReferenceId(), Status: "ACTIVE", ReservedAt: timestamppb.Now(), RemainingAmount: req.GetAmount()}, nil
+}
+
+func (l *trackingLedger) ReleaseFunds(_ context.Context, req *ledgerv1.ReleaseFundsRequest, _ ...grpc.CallOption) (*ledgerv1.ReleaseFundsResponse, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.releaseCalls++
+	if l.failNextRelease {
+		l.failNextRelease = false
+		return nil, status.Error(codes.Unavailable, "temporary ledger outage")
+	}
+	return &ledgerv1.ReleaseFundsResponse{ReservationId: req.GetReservationId(), Status: "RELEASED"}, nil
+}
+
+type captureMatching struct {
+	matchingv1.MatchingServiceClient
+	lastReq    *matchingv1.EnqueueCommandRequest
+	enqueueErr error
+	lookupResp *matchingv1.EnqueueCommandResponse
+	lookupErr  error
+}
+
+func (m *captureMatching) EnqueueCommand(_ context.Context, req *matchingv1.EnqueueCommandRequest, _ ...grpc.CallOption) (*matchingv1.EnqueueCommandResponse, error) {
+	m.lastReq = req
+	if m.enqueueErr != nil {
+		return nil, m.enqueueErr
+	}
+	return &matchingv1.EnqueueCommandResponse{
+		CommandId:         req.GetCommandId(),
+		Accepted:          true,
+		OrderStatus:       domain.StatusOpen,
+		RemainingQuantity: req.GetQuantity(),
+	}, nil
+}
+
+func (m *captureMatching) GetCommandResult(_ context.Context, _ *matchingv1.GetCommandResultRequest, _ ...grpc.CallOption) (*matchingv1.EnqueueCommandResponse, error) {
+	if m.lookupErr != nil {
+		return nil, m.lookupErr
+	}
+	return m.lookupResp, nil
+}
+
+func TestCoordinatorPriceCapReservationKeyAndAmbiguousTimeout(t *testing.T) {
+	st := newMemOrderStore()
+	lg := &trackingLedger{}
+	cm := &captureMatching{}
+	coord := service.NewCoordinator(st, fakeRisk{}, lg, cm, nil)
+
+	// 1. MARKET BUY passes MaxPrice = reserved / qty and deterministic reservation key.
+	ord, code, _, err := coord.SubmitOrder(context.Background(), domain.SubmitInput{
+		UserID:         "user-1",
+		ExchangeID:     "NSE-SIM",
+		Symbol:         "RELIANCE",
+		Side:           domain.SideBuy,
+		OrderType:      domain.OrderTypeMarket,
+		TimeInForce:    domain.TIFIOC,
+		Quantity:       4,
+		IdempotencyKey: "k-mkt-1",
+	})
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("submit failed: code=%d err=%v", code, err)
+	}
+	if lg.lastReserveKey != "order-reserve:user-1:k-mkt-1:1" {
+		t.Fatalf("expected (user, idemKey, attempt) reserve key, got %q", lg.lastReserveKey)
+	}
+	if cm.lastReq.GetMaxPrice() == nil || cm.lastReq.GetMaxPrice().GetMinorUnits() <= 0 {
+		// fakeRisk uses in.LimitPriceMinor (0 for market), verify using non-zero RequiredCashMinor below
+		_ = ord
+	}
+
+	// Verify explicit RequiredCashMinor division for Market BUY cap.
+	rk := riskWithCash{cash: 31000 * 4} // 310.00 * 4 -> cap 31000 per share
+	coordCap := service.NewCoordinator(st, rk, lg, cm, nil)
+	_, code, _, err = coordCap.SubmitOrder(context.Background(), domain.SubmitInput{
+		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeMarket,
+		TimeInForce: domain.TIFDay, Quantity: 4, IdempotencyKey: "k-mkt-cap",
+	})
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("market cap submit failed: code=%d err=%v", code, err)
+	}
+	if cm.lastReq.GetMaxPrice().GetMinorUnits() != 31000 {
+		t.Fatalf("expected MaxPrice 31000, got %d", cm.lastReq.GetMaxPrice().GetMinorUnits())
+	}
+
+	// 2. Ambiguous EnqueueCommand timeout where matching committed OPEN must recover live order & NOT release funds.
+	cmTimeoutLive := &captureMatching{
+		enqueueErr: status.Error(codes.DeadlineExceeded, "context deadline exceeded"),
+		lookupResp: &matchingv1.EnqueueCommandResponse{
+			CommandId:         "match-submit",
+			Accepted:          true,
+			OrderStatus:       domain.StatusOpen,
+			RemainingQuantity: 2,
+		},
+	}
+	coordLive := service.NewCoordinator(st, rk, lg, cmTimeoutLive, nil)
+	liveOrd, code, _, err := coordLive.SubmitOrder(context.Background(), domain.SubmitInput{
+		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeLimit,
+		TimeInForce: domain.TIFDay, Quantity: 2, LimitPriceMinor: 10000, IdempotencyKey: "k-ambig-live",
+	})
+	if err != nil || code != http.StatusCreated || liveOrd.Status != domain.StatusOpen {
+		t.Fatalf("expected recovered OPEN order, got status=%s code=%d err=%v", liveOrd.Status, code, err)
+	}
+	if lg.releaseCalls != 0 {
+		t.Fatalf("must not release reservation for committed live order, releases=%d", lg.releaseCalls)
+	}
+
+	// 3. Ambiguous timeout where GetCommandResult is also Unavailable keeps ACCEPTED and does NOT release funds.
+	cmUnknown := &captureMatching{
+		enqueueErr: status.Error(codes.DeadlineExceeded, "timeout"),
+		lookupErr:  status.Error(codes.Unavailable, "matching down"),
+	}
+	coordUnknown := service.NewCoordinator(st, rk, lg, cmUnknown, nil)
+	_, code, _, err = coordUnknown.SubmitOrder(context.Background(), domain.SubmitInput{
+		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeLimit,
+		TimeInForce: domain.TIFDay, Quantity: 2, LimitPriceMinor: 10000, IdempotencyKey: "k-ambig-unk",
+	})
+	if err == nil || code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on unknown outcome, got code=%d err=%v", code, err)
+	}
+	if lg.releaseCalls != 0 {
+		t.Fatalf("must not release reservation when outcome is unknown, releases=%d", lg.releaseCalls)
+	}
+
+	// 4. Exact cumulative_notional_minor from Kafka + durable release retry on transient failure.
+	lg.failNextRelease = true
+	payload, _ := json.Marshal(map[string]any{
+		"order_id":                  liveOrd.ID,
+		"user_id":                   "user-1",
+		"status":                    domain.StatusFilled,
+		"filled_quantity":           2,
+		"remaining_quantity":        0,
+		"avg_fill_price_minor":      10001,
+		"cumulative_notional_minor": 20003,
+	})
+	if err := coordLive.HandleMatchingKafkaEvent(context.Background(), "trading.orders.updated", "", events.Envelope{
+		ProducerID: "matching-engine",
+		Payload:    payload,
+	}); err != nil {
+		t.Fatalf("HandleMatchingKafkaEvent error: %v", err)
+	}
+	gotOrd, _, err := st.GetOrder(context.Background(), "user-1", liveOrd.ID)
+	if err != nil {
+		t.Fatalf("GetOrder failed: %v", err)
+	}
+	if gotOrd.CumulativeNotionalMinor != 20003 {
+		t.Fatalf("expected exact cumulative notional 20003, got %d", gotOrd.CumulativeNotionalMinor)
+	}
+	// First release attempt failed -> sweeper should complete it on retry.
+	swept, err := coordLive.SweepPendingReleases(context.Background(), 10)
+	if err != nil || swept != 1 {
+		t.Fatalf("expected sweeper to complete 1 release task, got swept=%d err=%v", swept, err)
+	}
+}
+
+type riskWithCash struct{ cash int64 }
+
+func (r riskWithCash) CheckOrder(_ context.Context, in domain.SubmitInput) (risk.Assessment, error) {
+	return risk.Assessment{
+		Account:             risk.AccountInfo{ID: "acct-1", UserID: in.UserID, Currency: "INR", Status: "ACTIVE"},
+		Instrument:          risk.InstrumentSpec{ID: in.InstrumentID(), ExchangeID: in.ExchangeID, Symbol: in.Symbol, Currency: "INR", TickSizeMinor: 5, LotSize: 1, TradingStatus: "ACTIVE"},
+		ReferencePriceMinor: r.cash / max(1, in.Quantity),
+		RequiredCashMinor:   r.cash,
+	}, nil
 }

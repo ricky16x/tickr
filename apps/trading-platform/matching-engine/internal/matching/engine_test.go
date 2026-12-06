@@ -226,3 +226,119 @@ func BenchmarkMatchingEngineLimitAndMatch(b *testing.B) {
 		})
 	}
 }
+
+func TestMarketBuyPriceCapAndSelfTradePreventionAndIdleTickSequence(t *testing.T) {
+	eng := newTestEngine()
+	now := time.Now().UTC()
+
+	// Self resting sell at 295000 (u-self), third-party resting sell at 295500 (u-other), expensive sell at 310000 (u-exp).
+	rSelf := eng.ApplyCommand(matching.Command{
+		CommandID: "c-self-sell", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ord-self-sell", UserID: "u-self", AccountID: "acct-self",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 295000, Now: now,
+	})
+	if rSelf.SequenceNumber != 1 || rSelf.OrderStatus != matching.StatusOpen {
+		t.Fatalf("unexpected self sell: %+v", rSelf)
+	}
+
+	eng.ApplyCommand(matching.Command{
+		CommandID: "c-other-sell", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ord-other-sell", UserID: "u-other", AccountID: "acct-other",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 295500, Now: now,
+	})
+	eng.ApplyCommand(matching.Command{
+		CommandID: "c-exp-sell", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ord-exp-sell", UserID: "u-exp", AccountID: "acct-exp",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 310000, Now: now,
+	})
+
+	// Idle price tick must not consume a persisted sequence number.
+	idle := eng.ApplyCommand(matching.Command{
+		CommandID: "c-idle-tick", Type: matching.CmdPriceTick, InstrumentID: "NSE-SIM:RELIANCE",
+		LastPriceMinor: 295500, Now: now.Add(time.Second),
+	})
+	if idle.SequenceNumber != 0 {
+		t.Fatalf("expected idle price tick sequence 0, got %d", idle.SequenceNumber)
+	}
+
+	// u-self submits MARKET BUY qty=10 with MaxPriceMinor=300000:
+	// - Must skip u-self's ask at 295000 (STP)
+	// - Must fill u-other's ask at 295500 (5 shares)
+	// - Must stop before u-exp's ask at 310000 (price cap) and cancel remaining 5 shares
+	buy := eng.ApplyCommand(matching.Command{
+		CommandID: "c-mkt-buy", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ord-mkt-buy", UserID: "u-self", AccountID: "acct-self",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeMarket, Quantity: 10, MaxPriceMinor: 300000, Now: now.Add(2 * time.Second),
+	})
+	if buy.SequenceNumber != 4 {
+		t.Fatalf("expected contiguous sequence 4 after idle tick, got %d", buy.SequenceNumber)
+	}
+	if len(buy.Trades) != 1 || buy.Trades[0].SellerUserID != "u-other" || buy.Trades[0].PriceMinor != 295500 || buy.Trades[0].Quantity != 5 {
+		t.Fatalf("unexpected STP/capped market buy trades: %+v", buy.Trades)
+	}
+	if buy.FilledQuantity != 5 || buy.RemainingQuantity != 5 || buy.OrderStatus != matching.StatusCancelled {
+		t.Fatalf("unexpected market buy status: %+v", buy)
+	}
+	if buy.CumulativeNotionalMinor != 5*295500 {
+		t.Fatalf("expected cumulative notional %d, got %d", 5*295500, buy.CumulativeNotionalMinor)
+	}
+	// Self resting order must still be intact on the book!
+	if _, ok := eng.Book().Lookup("ord-self-sell"); !ok {
+		t.Fatal("expected self resting order ord-self-sell to remain untouched on book")
+	}
+	assertInvariants(t, eng)
+}
+
+func TestApplyCommandWithUndoRollbackPreservesBookFIFOAndDedupeCache(t *testing.T) {
+	now := time.Now().UTC()
+	eng := matching.NewInstrumentEngine("NSE-SIM:RELIANCE", "NSE-SIM", "RELIANCE", "INR")
+
+	eng.ApplyCommand(matching.Command{
+		CommandID: "c1", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ask-1", UserID: "u1", AccountID: "a1",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 4, PriceMinor: 10000, Now: now,
+	})
+	eng.ApplyCommand(matching.Command{
+		CommandID: "c2", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ask-2", UserID: "u2", AccountID: "a2",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 6, PriceMinor: 10000, Now: now.Add(time.Second),
+	})
+
+	// Cross both asks with an incoming BUY qty=8, then roll back via undo journal.
+	res, undo := eng.ApplyCommandWithUndo(matching.Command{
+		CommandID: "c3-cross", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "bid-cross", UserID: "u3", AccountID: "a3",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 8, PriceMinor: 10000, Now: now.Add(2 * time.Second),
+	})
+	if len(res.Trades) != 2 {
+		t.Fatalf("expected 2 trades before rollback, got %d", len(res.Trades))
+	}
+
+	eng.Rollback(undo)
+	assertInvariants(t, eng)
+
+	// Earlier commands must remain in dedupe cache after Rollback, while rolled-back command must not.
+	dup1 := eng.ApplyCommand(matching.Command{CommandID: "c1", Type: matching.CmdSubmit})
+	if !dup1.Duplicate {
+		t.Fatal("expected c1 to remain cached in processedCmds after rollback")
+	}
+
+	// FIFO order at 10000 must still be ask-1 (4 qty) BEFORE ask-2 (6 qty).
+	probe, _ := eng.ApplyCommandWithUndo(matching.Command{
+		CommandID: "c4-probe", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "bid-probe", UserID: "u4", AccountID: "a4",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 2, PriceMinor: 10000, Now: now.Add(3 * time.Second),
+	})
+	if len(probe.Trades) != 1 || probe.Trades[0].SellOrderID != "ask-1" || probe.Trades[0].Quantity != 2 {
+		t.Fatalf("FIFO priority corrupted across rollback: %+v", probe.Trades)
+	}
+	assertInvariants(t, eng)
+}

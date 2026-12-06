@@ -52,7 +52,11 @@ type PortfolioStore interface {
 	IsEventProcessed(ctx context.Context, group, eventID string) (bool, error)
 	RecordProcessedEvent(ctx context.Context, group, eventID, topic, eventType, aggID string) error
 	FinalizeBuySettlement(ctx context.Context, leg store.TradeLeg, ledgerSettlementID, ledgerTxID string) (domain.Position, error)
+	PrepareSellSettlement(ctx context.Context, leg store.TradeLeg) (bool, error)
 	FinalizeSellSettlement(ctx context.Context, leg store.TradeLeg, ledgerSettlementID, ledgerTxID string) (domain.Position, int64, error)
+	GetAvailableShares(ctx context.Context, accountID, instrumentID string) (int64, int64, error)
+	ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error)
+	ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error
 	MarkSettlementFailed(ctx context.Context, leg store.TradeLeg, cause error) error
 	LookupOrderState(ctx context.Context, orderID string) (store.OrderState, error)
 	ListUserAccounts(ctx context.Context, userID, currencyFilter string) ([]store.UserAccountInfo, error)
@@ -124,6 +128,11 @@ func NewCoordinator(
 
 // HandleKafkaEvent routes trading.trades.executed, trading.orders.*, and market.quotes.updated events.
 func (c *Coordinator) HandleKafkaEvent(ctx context.Context, topic, _ string, env events.Envelope) error {
+	if env.EventID != "" && topic != "market.quotes.updated" {
+		if done, err := c.store.IsEventProcessed(ctx, "portfolio-service-settlement-v1", env.EventID); err == nil && done {
+			return nil
+		}
+	}
 	switch topic {
 	case "market.quotes.updated":
 		var q struct {
@@ -160,6 +169,9 @@ func (c *Coordinator) HandleKafkaEvent(ctx context.Context, topic, _ string, env
 		}
 		if err := json.Unmarshal(env.Payload, &upd); err == nil && upd.UserID != "" {
 			c.invalidateUserCache(ctx, upd.UserID)
+		}
+		if env.EventID != "" {
+			_ = c.store.RecordProcessedEvent(ctx, "portfolio-service-settlement-v1", env.EventID, topic, env.EventType, env.AggregateID)
 		}
 		return nil
 
@@ -296,9 +308,12 @@ func (c *Coordinator) settleBuyLeg(ctx context.Context, leg store.TradeLeg, ordS
 }
 
 func (c *Coordinator) settleSellLeg(ctx context.Context, leg store.TradeLeg) error {
-	if existing, ok, err := c.store.LookupSettlement(ctx, leg.TradeID, "SELL"); err != nil {
+	alreadySettled, err := c.store.PrepareSellSettlement(ctx, leg)
+	if err != nil {
+		_ = c.store.MarkSettlementFailed(ctx, leg, err)
 		return err
-	} else if ok && existing.Status == "SETTLED" {
+	}
+	if alreadySettled {
 		return nil
 	}
 
@@ -600,4 +615,19 @@ func (c *Coordinator) enqueueBackgroundSnapshot(ctx context.Context, userID, cor
 	if err := c.tasks.Publish(ctx, "tickr.tasks", "portfolio.snapshots", env); err != nil {
 		c.log.Debug("failed enqueueing background portfolio snapshot", "user_id", userID, "event_id", uuid.NewString(), "error", err)
 	}
+}
+
+// GetAvailableShares returns authoritative holdings and currently reserved share counts for an account/instrument.
+func (c *Coordinator) GetAvailableShares(ctx context.Context, accountID, instrumentID string) (int64, int64, error) {
+	return c.store.GetAvailableShares(ctx, accountID, instrumentID)
+}
+
+// ReserveSecurities reserves unencumbered shares in positions + security_reservations for SELL orders.
+func (c *Coordinator) ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error) {
+	return c.store.ReserveSecurities(ctx, idempotencyKey, accountID, userID, instrumentID, orderID, qty)
+}
+
+// ReleaseSecurities releases unused reserved shares back to available holdings.
+func (c *Coordinator) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
+	return c.store.ReleaseSecurities(ctx, reservationID, qty, expire)
 }

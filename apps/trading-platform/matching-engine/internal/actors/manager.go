@@ -26,6 +26,21 @@ type Persister interface {
 	PersistCommandResult(ctx context.Context, cmd matching.Command, res matching.CommandResult, snapshot *matching.EngineSnapshot) error
 }
 
+// CommandReader verifies whether a command_id was durably persisted (used on conflict or ambiguous errors).
+type CommandReader interface {
+	LookupCommandResult(ctx context.Context, commandID string) (matching.CommandResult, bool, error)
+}
+
+// DuplicateCommandError signals that PersistCommandResult hit an existing command_id conflict
+// and returns the previously stored authoritative CommandResult.
+type DuplicateCommandError struct {
+	StoredResult matching.CommandResult
+}
+
+func (e *DuplicateCommandError) Error() string {
+	return "command already persisted"
+}
+
 // Config tunes actor queue capacity, snapshotting cadence, and persistence timeouts.
 type Config struct {
 	QueueSize        int
@@ -33,6 +48,7 @@ type Config struct {
 	// PersistTimeout bounds a single PersistCommandResult call (defaults to 10s when Persister is set).
 	PersistTimeout time.Duration
 	Persister      Persister
+	CommandReader  CommandReader
 }
 
 type actorRequest struct {
@@ -332,16 +348,15 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 		return
 	}
 
-	// Snapshot prior engine state before matching when persistence is attached so failed or
-	// cancelled persistence never silently diverges in-memory book state from PostgreSQL.
-	var rollbackSnap *matching.EngineSnapshot
+	// Record a compact incremental undo journal before matching when persistence is attached
+	// so rollback runs in O(touched orders) without copying the full book or dropping dedupe cache.
+	var res matching.CommandResult
+	var undo *matching.CommandUndo
 	if m.cfg.Persister != nil {
-		s := a.engine.ExportSnapshot()
-		rollbackSnap = &s
+		res, undo = a.engine.ApplyCommandWithUndo(req.cmd)
+	} else {
+		res = a.engine.ApplyCommand(req.cmd)
 	}
-
-	res := a.engine.ApplyCommand(req.cmd)
-	var persistErr error
 	if m.cfg.Persister != nil && !res.Duplicate {
 		var snapPtr *matching.EngineSnapshot
 		if res.SequenceNumber > 0 && res.SequenceNumber%m.cfg.SnapshotInterval == 0 {
@@ -349,29 +364,86 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 			snapPtr = &s
 		}
 
-		// Link persistence context to both caller ctx and manager shutdown ctx with bounded timeout.
-		persistCtx, cancelPersist := context.WithTimeout(req.ctx, m.cfg.PersistTimeout)
-		stopAfter := context.AfterFunc(m.ctx, cancelPersist)
-		persistErr = m.cfg.Persister.PersistCommandResult(persistCtx, req.cmd, res, snapPtr)
-		stopAfter()
+		// Anchor persistence context to manager shutdown ctx (not caller RPC ctx) so a client
+		// timeout cannot abort a PostgreSQL commit mid-flight or trigger rollback on committed state.
+		persistCtx, cancelPersist := context.WithTimeout(m.ctx, m.cfg.PersistTimeout)
+		persistErr := m.cfg.Persister.PersistCommandResult(persistCtx, req.cmd, res, snapPtr)
 		cancelPersist()
 
-		if persistErr != nil && rollbackSnap != nil {
-			if restored, rErr := matching.RestoreFromSnapshot(*rollbackSnap); rErr == nil {
-				a.engine = restored
+		if persistErr != nil {
+			var dupErr *DuplicateCommandError
+			if errors.As(persistErr, &dupErr) {
+				a.engine.Rollback(undo)
+				if req.cmd.CommandID != "" {
+					a.engine.SeedProcessedCommands(map[string]matching.CommandResult{
+						req.cmd.CommandID: dupErr.StoredResult,
+					})
+				}
+				dupRes := dupErr.StoredResult
+				dupRes.Duplicate = true
+				req.reply <- dispatchOutcome{res: dupRes}
+				return
 			}
+
+			if m.ctx.Err() != nil {
+				req.reply <- dispatchOutcome{err: ErrManagerClosed}
+				return
+			}
+
+			reader := m.commandReader()
+			if reader != nil && req.cmd.CommandID != "" {
+				lookupCtx, cancelLookup := context.WithTimeout(m.ctx, 2*time.Second)
+				stored, found, lErr := reader.LookupCommandResult(lookupCtx, req.cmd.CommandID)
+				cancelLookup()
+				if lErr == nil && found {
+					a.engine.SeedProcessedCommands(map[string]matching.CommandResult{
+						req.cmd.CommandID: stored,
+					})
+					req.reply <- dispatchOutcome{res: stored}
+					return
+				}
+				if lErr != nil {
+					// Persistence outcome unknown: keep current engine state without rolling back.
+					req.reply <- dispatchOutcome{err: apperrors.Wrap(apperrors.CodeUnavailable, "matching persistence outcome unknown", persistErr)}
+					return
+				}
+				// Verified not persisted: safe to revert in-memory book.
+				a.engine.Rollback(undo)
+				req.reply <- dispatchOutcome{err: apperrors.Wrap(apperrors.CodeInternal, "persist matching command", persistErr)}
+				return
+			}
+
+			// Without a CommandReader, never roll back on ambiguous timeout/cancel errors.
+			if errors.Is(persistErr, context.DeadlineExceeded) || errors.Is(persistErr, context.Canceled) {
+				req.reply <- dispatchOutcome{err: apperrors.Wrap(apperrors.CodeUnavailable, "matching persistence outcome unknown", persistErr)}
+				return
+			}
+			a.engine.Rollback(undo)
+			req.reply <- dispatchOutcome{err: apperrors.Wrap(apperrors.CodeInternal, "persist matching command", persistErr)}
+			return
 		}
 	}
 
-	if persistErr != nil {
-		if m.ctx.Err() != nil {
-			req.reply <- dispatchOutcome{err: ErrManagerClosed}
-			return
-		}
-		req.reply <- dispatchOutcome{err: apperrors.Wrap(apperrors.CodeInternal, "persist matching command", persistErr)}
-		return
-	}
 	req.reply <- dispatchOutcome{res: res}
+}
+
+func (m *Manager) commandReader() CommandReader {
+	if m.cfg.CommandReader != nil {
+		return m.cfg.CommandReader
+	}
+	if r, ok := m.cfg.Persister.(CommandReader); ok {
+		return r
+	}
+	return nil
+}
+
+// LookupCommandResult queries the durable command log for an ambiguous command_id.
+func (m *Manager) LookupCommandResult(ctx context.Context, commandID string) (matching.CommandResult, bool, error) {
+	reader := m.commandReader()
+	if reader == nil || commandID == "" {
+		return matching.CommandResult{}, false, nil
+	}
+	return reader.LookupCommandResult(ctx, commandID)
 }
 
 func (m *Manager) drainQueuedRequests(a *instrumentActor) {

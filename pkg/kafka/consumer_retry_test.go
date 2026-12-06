@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"tickr/pkg/events"
 	"tickr/pkg/logger"
 	"tickr/pkg/testutil"
@@ -129,5 +130,53 @@ func TestKafkaConsumerRetryExhaustionRoutesToDeadLetter(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for dead-letter event; attempts=%d", attempts.Load())
+	}
+}
+
+func TestOffsetTrackerContiguousLowWaterCommit(t *testing.T) {
+	tr := newOffsetTracker()
+	r0 := &kgo.Record{Topic: "t", Partition: 0, Offset: 0}
+	r1 := &kgo.Record{Topic: "t", Partition: 0, Offset: 1}
+	r2 := &kgo.Record{Topic: "t", Partition: 0, Offset: 2}
+	r3 := &kgo.Record{Topic: "t", Partition: 0, Offset: 3}
+
+	e0 := tr.Register(r0)
+	e1 := tr.Register(r1)
+	e2 := tr.Register(r2)
+	e3 := tr.Register(r3)
+
+	// Completing offsets 2 and 1 out-of-order while offset 0 is in-flight must NOT advance commit mark.
+	if got := tr.Complete(e2, true); got != nil {
+		t.Fatalf("expected nil commit while offset 0 in-flight, got %d", got.Offset)
+	}
+	if got := tr.Complete(e1, true); got != nil {
+		t.Fatalf("expected nil commit while offset 0 in-flight, got %d", got.Offset)
+	}
+
+	// Completing offset 0 cleanly advances contiguous watermark all the way to offset 2!
+	got := tr.Complete(e0, true)
+	if got == nil || got.Offset != 2 {
+		t.Fatalf("expected commit up to offset 2, got %v", got)
+	}
+
+	// Marking offset 3 commitOK=false (e.g., interrupted or DLQ failure) blocks commit at offset 2.
+	if got := tr.Complete(e3, false); got != nil {
+		t.Fatalf("expected nil commit when offset 3 failed, got %d", got.Offset)
+	}
+}
+
+func TestExecuteWithRetryCapUnboundedUntilSuccess(t *testing.T) {
+	var attempts atomic.Int32
+	err := executeWithRetryCap(context.Background(), -1, 2*time.Millisecond, 5*time.Millisecond, func() error {
+		if attempts.Add(1) < 5 {
+			return errors.New("temporary downstream failure")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("expected eventual success, got %v", err)
+	}
+	if attempts.Load() != 5 {
+		t.Fatalf("expected 5 attempts, got %d", attempts.Load())
 	}
 }

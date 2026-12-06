@@ -6,6 +6,7 @@ import (
 
 	"tickr/apps/market-simulation/instrument-service/internal/server"
 	"tickr/apps/market-simulation/instrument-service/internal/store"
+	pkgauth "tickr/pkg/auth"
 	"tickr/pkg/config"
 	"tickr/pkg/database"
 	"tickr/pkg/health"
@@ -74,7 +75,12 @@ func run() int {
 	mux.Handle("GET /metrics", reg.Handler())
 
 	repo := store.NewPostgresRepository(pool)
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC server auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	marketv1.RegisterInstrumentServiceServer(grpcSrv, server.NewInstrumentGRPCServer(repo))
 
 	if err := health.ServeHTTPAndGRPC(

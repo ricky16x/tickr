@@ -12,6 +12,7 @@ import (
 	"tickr/apps/market-simulation/market-data-api/internal/server"
 	"tickr/apps/market-simulation/market-data-api/internal/store"
 	"tickr/apps/market-simulation/market-data-api/internal/stream"
+	pkgauth "tickr/pkg/auth"
 	"tickr/pkg/config"
 	"tickr/pkg/database"
 	"tickr/pkg/health"
@@ -143,7 +144,12 @@ func run() int {
 	httpHandler := server.NewHTTPHandler(st)
 	httpHandler.RegisterRoutes(mux)
 
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC server auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	marketv1.RegisterMarketDataServiceServer(grpcSrv, server.NewGRPCServer(st, broadcaster))
 
 	exitCode := 0

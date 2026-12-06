@@ -15,6 +15,9 @@ service PortfolioService {
   rpc GetPerformance(GetPerformanceRequest) returns (GetPerformanceResponse);
   rpc TriggerSnapshot(TriggerSnapshotRequest) returns (TriggerSnapshotResponse);
   rpc ReconcilePortfolio(ReconcilePortfolioRequest) returns (ReconcilePortfolioResponse);
+  rpc GetAvailableShares(GetAvailableSharesRequest) returns (GetAvailableSharesResponse);
+  rpc ReserveSecurities(ReserveSecuritiesRequest) returns (ReserveSecuritiesResponse);
+  rpc ReleaseSecurities(ReleaseSecuritiesRequest) returns (ReleaseSecuritiesResponse);
 }
 
 message CurrencySummary {
@@ -148,4 +151,37 @@ message ReconcilePortfolioResponse {
   int64 discrepancy_count = 6;
   int64 repaired_count = 7;
   repeated string details = 8;
+}
+
+message GetAvailableSharesRequest {
+  string account_id = 1;
+  string instrument_id = 2;
+}
+
+message GetAvailableSharesResponse {
+  int64 total_quantity = 1;
+  int64 reserved_quantity = 2;
+}
+
+message ReserveSecuritiesRequest {
+  string idempotency_key = 1;
+  string account_id = 2;
+  string user_id = 3;
+  string instrument_id = 4;
+  string order_id = 5;
+  int64 quantity = 6;
+}
+
+message ReserveSecuritiesResponse {
+  string reservation_id = 1;
+}
+
+message ReleaseSecuritiesRequest {
+  string reservation_id = 1;
+  int64 quantity = 2;
+  bool expire = 3;
+}
+
+message ReleaseSecuritiesResponse {
+  bool released = 1;
 }

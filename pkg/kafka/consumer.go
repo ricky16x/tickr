@@ -27,6 +27,8 @@ type ConsumerConfig struct {
 	StartAtEarliest    bool
 	MaxRetries         int
 	RetryBackoff       time.Duration
+	MaxRetryBackoff    time.Duration
+	RetryUntilSuccess  bool
 	DeadLetterTopic    string
 	DeadLetterProducer *Producer
 	OnDeadLetter       DeadLetterHook
@@ -42,6 +44,8 @@ type Consumer struct {
 	queueSize          int
 	maxRetries         int
 	retryBackoff       time.Duration
+	maxRetryBackoff    time.Duration
+	retryUntilSuccess  bool
 	deadLetterTopic    string
 	deadLetterProducer *Producer
 	onDeadLetter       DeadLetterHook
@@ -97,6 +101,10 @@ func NewConsumer(cfg ConsumerConfig, log *slog.Logger) (*Consumer, error) {
 	if retryBackoff <= 0 {
 		retryBackoff = 100 * time.Millisecond
 	}
+	maxRetryBackoff := cfg.MaxRetryBackoff
+	if maxRetryBackoff <= 0 {
+		maxRetryBackoff = 10 * time.Second
+	}
 	dlqTopic := strings.TrimSpace(cfg.DeadLetterTopic)
 	if dlqTopic == "" {
 		dlqTopic = "system.deadletter.events"
@@ -107,11 +115,74 @@ func NewConsumer(cfg ConsumerConfig, log *slog.Logger) (*Consumer, error) {
 		queueSize:          queueSize,
 		maxRetries:         maxRetries,
 		retryBackoff:       retryBackoff,
+		maxRetryBackoff:    maxRetryBackoff,
+		retryUntilSuccess:  cfg.RetryUntilSuccess,
 		deadLetterTopic:    dlqTopic,
 		deadLetterProducer: cfg.DeadLetterProducer,
 		onDeadLetter:       cfg.OnDeadLetter,
 		log:                log,
 	}, nil
+}
+
+type partitionKey struct {
+	topic     string
+	partition int32
+}
+
+type trackedRecord struct {
+	rec      *kgo.Record
+	done     bool
+	commitOK bool
+}
+
+// offsetTracker ensures offsets on each (topic, partition) are only committed
+// up to the highest contiguous completed offset (low-water mark).
+type offsetTracker struct {
+	mu         sync.Mutex
+	partitions map[partitionKey][]*trackedRecord
+}
+
+func newOffsetTracker() *offsetTracker {
+	return &offsetTracker{partitions: make(map[partitionKey][]*trackedRecord)}
+}
+
+func (t *offsetTracker) Register(rec *kgo.Record) *trackedRecord {
+	item := &trackedRecord{rec: rec}
+	k := partitionKey{topic: rec.Topic, partition: rec.Partition}
+	t.mu.Lock()
+	t.partitions[k] = append(t.partitions[k], item)
+	t.mu.Unlock()
+	return item
+}
+
+func (t *offsetTracker) Complete(item *trackedRecord, commitOK bool) *kgo.Record {
+	if item == nil {
+		return nil
+	}
+	k := partitionKey{topic: item.rec.Topic, partition: item.rec.Partition}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	item.done = true
+	item.commitOK = commitOK
+
+	q := t.partitions[k]
+	var advanceTo *kgo.Record
+	drained := 0
+	for drained < len(q) && q[drained].done && q[drained].commitOK {
+		advanceTo = q[drained].rec
+		drained++
+	}
+	if drained > 0 {
+		rem := len(q) - drained
+		if rem == 0 {
+			delete(t.partitions, k)
+		} else {
+			copy(q, q[drained:])
+			t.partitions[k] = q[:rem]
+		}
+	}
+	return advanceTo
 }
 
 // Run polls Kafka records and dispatches them across sharded workers until ctx is cancelled.
@@ -120,16 +191,22 @@ func (c *Consumer) Run(ctx context.Context, handler Handler) error {
 		return fmt.Errorf("kafka handler must not be nil")
 	}
 
-	shards := make([]chan *kgo.Record, c.workers)
+	tracker := newOffsetTracker()
+	shards := make([]chan *trackedRecord, c.workers)
 	var wg sync.WaitGroup
 	for i := 0; i < c.workers; i++ {
-		ch := make(chan *kgo.Record, c.queueSize)
+		ch := make(chan *trackedRecord, c.queueSize)
 		shards[i] = ch
 		wg.Add(1)
-		go func(queue <-chan *kgo.Record) {
+		go func(queue <-chan *trackedRecord) {
 			defer wg.Done()
-			for rec := range queue {
-				c.processRecord(ctx, rec, handler)
+			for item := range queue {
+				commitOK := c.processRecord(ctx, item.rec, handler)
+				if commitRec := tracker.Complete(item, commitOK); commitRec != nil {
+					if err := c.client.CommitRecords(context.Background(), commitRec); err != nil {
+						c.log.Warn("kafka commit failed", "topic", commitRec.Topic, "partition", commitRec.Partition, "offset", commitRec.Offset, "error", err)
+					}
+				}
 			}
 		}(ch)
 	}
@@ -156,10 +233,12 @@ func (c *Consumer) Run(ctx context.Context, handler Handler) error {
 		}
 
 		fetches.EachRecord(func(rec *kgo.Record) {
+			item := tracker.Register(rec)
 			idx := shardIndex(rec.Key, c.workers)
 			select {
-			case shards[idx] <- rec:
+			case shards[idx] <- item:
 			case <-ctx.Done():
+				// Leave item unqueued/undone so lower-watermark commit never advances past it.
 			}
 		})
 		c.client.AllowRebalance()
@@ -170,24 +249,23 @@ func (c *Consumer) Run(ctx context.Context, handler Handler) error {
 	}
 }
 
-func (c *Consumer) processRecord(ctx context.Context, rec *kgo.Record, handler Handler) {
+func (c *Consumer) processRecord(ctx context.Context, rec *kgo.Record, handler Handler) bool {
 	env, err := events.UnmarshalEnvelope(rec.Value)
 	if err != nil {
 		c.log.Error("invalid kafka event envelope; routing to dead-letter", "topic", rec.Topic, "offset", rec.Offset, "error", err)
-		if c.routeDeadLetter(ctx, rec.Topic, string(rec.Key), rec.Value, nil, err) {
-			if commitErr := c.client.CommitRecords(context.Background(), rec); commitErr != nil {
-				c.log.Warn("kafka commit after dlq failed", "topic", rec.Topic, "offset", rec.Offset, "error", commitErr)
-			}
-		}
-		return
+		return c.routeDeadLetter(ctx, rec.Topic, string(rec.Key), rec.Value, nil, err)
 	}
 
-	if err := executeWithRetry(ctx, c.maxRetries, c.retryBackoff, func() error {
+	attempts := c.maxRetries
+	if c.retryUntilSuccess {
+		attempts = -1
+	}
+	if err := executeWithRetryCap(ctx, attempts, c.retryBackoff, c.maxRetryBackoff, func() error {
 		return handler(ctx, rec.Topic, string(rec.Key), env)
 	}); err != nil {
 		if ctx.Err() != nil {
 			// Shutdown aborted processing; leave offset uncommitted for replay on restart.
-			return
+			return false
 		}
 		c.log.Error("kafka handler failed after retries",
 			"topic", rec.Topic,
@@ -195,17 +273,10 @@ func (c *Consumer) processRecord(ctx context.Context, rec *kgo.Record, handler H
 			"attempts", c.maxRetries,
 			"error", err,
 		)
-		if c.routeDeadLetter(ctx, rec.Topic, string(rec.Key), rec.Value, &env, err) {
-			if commitErr := c.client.CommitRecords(context.Background(), rec); commitErr != nil {
-				c.log.Warn("kafka commit after dlq failed", "topic", rec.Topic, "offset", rec.Offset, "error", commitErr)
-			}
-		}
-		return
+		return c.routeDeadLetter(ctx, rec.Topic, string(rec.Key), rec.Value, &env, err)
 	}
 
-	if err := c.client.CommitRecords(context.Background(), rec); err != nil {
-		c.log.Warn("kafka commit failed", "topic", rec.Topic, "offset", rec.Offset, "error", err)
-	}
+	return true
 }
 
 func (c *Consumer) routeDeadLetter(ctx context.Context, origTopic, origKey string, raw []byte, origEnv *events.Envelope, cause error) bool {
@@ -257,11 +328,23 @@ func (c *Consumer) routeDeadLetter(ctx context.Context, origTopic, origKey strin
 }
 
 func executeWithRetry(ctx context.Context, maxAttempts int, baseBackoff time.Duration, fn func() error) error {
-	if maxAttempts <= 0 {
+	return executeWithRetryCap(ctx, maxAttempts, baseBackoff, 2*time.Second, fn)
+}
+
+// executeWithRetryCap retries fn up to maxAttempts times, or indefinitely when maxAttempts < 0,
+// until fn returns nil or ctx is cancelled.
+func executeWithRetryCap(ctx context.Context, maxAttempts int, baseBackoff, maxBackoff time.Duration, fn func() error) error {
+	if maxAttempts == 0 {
 		maxAttempts = 1
 	}
+	if baseBackoff <= 0 {
+		baseBackoff = 100 * time.Millisecond
+	}
+	if maxBackoff <= 0 {
+		maxBackoff = 10 * time.Second
+	}
 	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := 0; maxAttempts < 0 || attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -270,10 +353,11 @@ func executeWithRetry(ctx context.Context, maxAttempts int, baseBackoff time.Dur
 		} else {
 			lastErr = err
 		}
-		if attempt == maxAttempts-1 {
+		if maxAttempts > 0 && attempt == maxAttempts-1 {
 			break
 		}
-		backoff := min(baseBackoff<<min(attempt, 5), 2*time.Second)
+		shift := min(attempt, 10)
+		backoff := min(baseBackoff<<shift, maxBackoff)
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():

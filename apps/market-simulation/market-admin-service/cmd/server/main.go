@@ -7,6 +7,7 @@ import (
 
 	"tickr/apps/market-simulation/market-admin-service/internal/auth"
 	"tickr/apps/market-simulation/market-admin-service/internal/server"
+	pkgauth "tickr/pkg/auth"
 	"tickr/pkg/config"
 	"tickr/pkg/health"
 	"tickr/pkg/logger"
@@ -14,7 +15,6 @@ import (
 	"tickr/pkg/tracing"
 	marketv1 "tickr/shared/gen/go/market/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const serviceName = "market-admin-service"
@@ -59,14 +59,19 @@ func run() int {
 	}
 	defer func() { _ = shutdownTracer(context.Background()) }()
 
-	engineConn, err := grpc.NewClient(cfg.MarketEngineGRPCAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	grpcClientOpts, err := pkgauth.InternalClientOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC client auth", "error", err)
+		return 1
+	}
+	engineConn, err := grpc.NewClient(cfg.MarketEngineGRPCAddr, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed creating market-engine grpc client", "error", err)
 		return 1
 	}
 	defer func() { _ = engineConn.Close() }()
 
-	instConn, err := grpc.NewClient(cfg.InstrumentServiceAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	instConn, err := grpc.NewClient(cfg.InstrumentServiceAddr, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed creating instrument-service grpc client", "error", err)
 		return 1

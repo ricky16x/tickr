@@ -158,4 +158,17 @@ func TestPostgresPortfolioPartialFillsSettlementRecoveryAndReconciliation(t *tes
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM portfolio_outbox WHERE partition_key = $1 AND topic = 'trading.positions.updated'`, buyerID).Scan(&outboxCount); err != nil || outboxCount < 3 {
 		t.Fatalf("expected portfolio_outbox rows for buyer, got %d err=%v", outboxCount, err)
 	}
+
+	// Verify portfolio-service ReserveSecurities / ReleaseSecurities ownership & conservation
+	if err := st.ReleaseSecurities(ctx, secResID, 2, false); err != nil {
+		t.Fatalf("ReleaseSecurities: %v", err)
+	}
+	totShares, resShares, err := st.GetAvailableShares(ctx, sellerAcct, "NSE-SIM:TCS")
+	if err != nil || totShares != 7 || resShares != 3 {
+		t.Fatalf("expected total=7 reserved=3 after partial release, got tot=%d res=%d err=%v", totShares, resShares, err)
+	}
+	extraRes, err := st.ReserveSecurities(ctx, "sec-res-extra-"+runID, sellerAcct, sellerID, "NSE-SIM:TCS", "ord-sell-2", 4)
+	if err != nil || extraRes == "" {
+		t.Fatalf("ReserveSecurities 4 unencumbered shares failed: res=%q err=%v", extraRes, err)
+	}
 }

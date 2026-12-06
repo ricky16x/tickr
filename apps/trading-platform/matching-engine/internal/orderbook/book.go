@@ -37,6 +37,7 @@ type RestingOrder struct {
 	TimeInForce        string     `json:"time_in_force"`
 	PriceMinor         int64      `json:"price_minor"`
 	StopPriceMinor     int64      `json:"stop_price_minor,omitempty"`
+	MaxPriceMinor      int64      `json:"max_price_minor,omitempty"`
 	OriginalQuantity   int64      `json:"original_quantity"`
 	FilledQuantity     int64      `json:"filled_quantity"`
 	RemainingQuantity  int64      `json:"remaining_quantity"`
@@ -111,6 +112,73 @@ type Book struct {
 	index        map[string]orderRef
 	synBids      []SyntheticLevel // descending
 	synAsks      []SyntheticLevel // ascending
+	undo         *BookUndo
+}
+
+type bookOpKind uint8
+
+const (
+	opBookInsert bookOpKind = iota + 1
+	opBookRestoreRemoved
+	opBookMutate
+)
+
+type bookOp struct {
+	kind        bookOpKind
+	orderID     string
+	orderCopy   RestingOrder
+	nextOrderID string
+}
+
+// BookUndo captures minimal incremental mutations from a single command so rollback runs in O(touched orders).
+type BookUndo struct {
+	ops         []bookOp
+	synSaved    bool
+	origSynBids []SyntheticLevel
+	origSynAsks []SyntheticLevel
+}
+
+// BeginUndo enables incremental mutation recording on the book and returns the undo journal.
+func (b *Book) BeginUndo() *BookUndo {
+	u := &BookUndo{}
+	b.undo = u
+	return u
+}
+
+// EndUndo detaches active undo recording from the book.
+func (b *Book) EndUndo() {
+	b.undo = nil
+}
+
+// Rollback reverts all book mutations recorded in u in reverse chronological order.
+func (b *Book) Rollback(u *BookUndo) {
+	b.undo = nil
+	if u == nil {
+		return
+	}
+	if u.synSaved {
+		b.synBids = u.origSynBids
+		b.synAsks = u.origSynAsks
+	}
+	for i := len(u.ops) - 1; i >= 0; i-- {
+		op := u.ops[i]
+		switch op.kind {
+		case opBookInsert:
+			_, _ = b.cancelDirect(op.orderID)
+		case opBookMutate:
+			ref, ok := b.index[op.orderCopy.OrderID]
+			if !ok {
+				continue
+			}
+			ord := ref.elem.Value.(*RestingOrder)
+			delta := op.orderCopy.RemainingQuantity - ord.RemainingQuantity
+			*ord = op.orderCopy
+			ref.level.totalQty += delta
+		case opBookRestoreRemoved:
+			cp := op.orderCopy
+			b.restoreRemovedOrder(&cp, op.nextOrderID)
+		}
+	}
 }
 
 // NewBook creates an empty order book for instrumentID.
@@ -148,6 +216,9 @@ func (b *Book) Insert(order *RestingOrder) error {
 	elem := lvl.orders.PushBack(order)
 	lvl.totalQty += order.RemainingQuantity
 	b.index[order.OrderID] = orderRef{side: order.Side, level: lvl, elem: elem}
+	if b.undo != nil {
+		b.undo.ops = append(b.undo.ops, bookOp{kind: opBookInsert, orderID: order.OrderID})
+	}
 	return nil
 }
 
@@ -167,6 +238,26 @@ func (b *Book) Cancel(orderID string) (*RestingOrder, bool) {
 		return nil, false
 	}
 	ord := ref.elem.Value.(*RestingOrder)
+	if b.undo != nil {
+		var nextID string
+		if nxt := ref.elem.Next(); nxt != nil {
+			nextID = nxt.Value.(*RestingOrder).OrderID
+		}
+		b.undo.ops = append(b.undo.ops, bookOp{
+			kind:        opBookRestoreRemoved,
+			orderCopy:   *ord,
+			nextOrderID: nextID,
+		})
+	}
+	return b.cancelDirect(orderID)
+}
+
+func (b *Book) cancelDirect(orderID string) (*RestingOrder, bool) {
+	ref, ok := b.index[orderID]
+	if !ok {
+		return nil, false
+	}
+	ord := ref.elem.Value.(*RestingOrder)
 	ref.level.orders.Remove(ref.elem)
 	ref.level.totalQty -= ord.RemainingQuantity
 	delete(b.index, orderID)
@@ -175,6 +266,33 @@ func (b *Book) Cancel(orderID string) (*RestingOrder, bool) {
 		b.removeEmptyLevel(ref.side, ref.level.priceMinor)
 	}
 	return ord, true
+}
+
+func (b *Book) restoreRemovedOrder(ord *RestingOrder, nextOrderID string) {
+	if _, exists := b.index[ord.OrderID]; exists {
+		return
+	}
+	levels, pricesPtr := b.sideMaps(ord.Side)
+	if levels == nil {
+		return
+	}
+	lvl, ok := levels[ord.PriceMinor]
+	if !ok {
+		lvl = &priceLevel{priceMinor: ord.PriceMinor, orders: list.New()}
+		levels[ord.PriceMinor] = lvl
+		*pricesPtr = insertSortedPrice(*pricesPtr, ord.PriceMinor, ord.Side == SideBuy)
+	}
+	var elem *list.Element
+	if nextOrderID != "" {
+		if nextRef, ok := b.index[nextOrderID]; ok && nextRef.level == lvl {
+			elem = lvl.orders.InsertBefore(ord, nextRef.elem)
+		}
+	}
+	if elem == nil {
+		elem = lvl.orders.PushBack(ord)
+	}
+	lvl.totalQty += ord.RemainingQuantity
+	b.index[ord.OrderID] = orderRef{side: ord.Side, level: lvl, elem: elem}
 }
 
 // ConsumeRestingFill reduces a resting user order's remaining quantity after a trade
@@ -187,6 +305,24 @@ func (b *Book) ConsumeRestingFill(orderID string, fillQty int64) (*RestingOrder,
 	ord := ref.elem.Value.(*RestingOrder)
 	if fillQty > ord.RemainingQuantity {
 		return nil, false
+	}
+	if b.undo != nil {
+		if ord.RemainingQuantity == fillQty {
+			var nextID string
+			if nxt := ref.elem.Next(); nxt != nil {
+				nextID = nxt.Value.(*RestingOrder).OrderID
+			}
+			b.undo.ops = append(b.undo.ops, bookOp{
+				kind:        opBookRestoreRemoved,
+				orderCopy:   *ord,
+				nextOrderID: nextID,
+			})
+		} else {
+			b.undo.ops = append(b.undo.ops, bookOp{
+				kind:      opBookMutate,
+				orderCopy: *ord,
+			})
+		}
 	}
 	ord.FilledQuantity += fillQty
 	ord.RemainingQuantity -= fillQty
@@ -231,6 +367,12 @@ func (b *Book) Modify(orderID string, newOriginalQty, newPriceMinor, newSeq int6
 	if newPriceMinor == ord.PriceMinor && newOriginalQty <= ord.OriginalQuantity {
 		// Size reduction in-place preserves exact FIFO priority.
 		ref := b.index[orderID]
+		if b.undo != nil {
+			b.undo.ops = append(b.undo.ops, bookOp{
+				kind:      opBookMutate,
+				orderCopy: *ord,
+			})
+		}
 		delta := ord.RemainingQuantity - newRemaining
 		ord.OriginalQuantity = newOriginalQty
 		ord.RemainingQuantity = newRemaining
@@ -249,6 +391,7 @@ func (b *Book) Modify(orderID string, newOriginalQty, newPriceMinor, newSeq int6
 
 // UpdateSynthetic replaces synthetic liquidity snapshots atomically while normalizing sort order.
 func (b *Book) UpdateSynthetic(bids, asks []SyntheticLevel) {
+	b.saveSyntheticUndo()
 	cleanBids := make([]SyntheticLevel, 0, len(bids))
 	for _, l := range bids {
 		if l.PriceMinor > 0 && l.Quantity > 0 {
@@ -290,6 +433,7 @@ func (b *Book) ConsumeSynthetic(opposingSide string, slot int, qty int64) {
 	if qty <= 0 {
 		return
 	}
+	b.saveSyntheticUndo()
 	if opposingSide == SideBidSyn {
 		if slot < 0 || slot >= len(b.synBids) {
 			return
@@ -317,16 +461,40 @@ const (
 // BestOpposing picks the single highest-priority opposing liquidity entry for an incoming BUY or SELL.
 // Price priority governs first; at equal price, real user resting orders take priority over synthetic liquidity.
 func (b *Book) BestOpposing(incomingSide string) (OpposingSource, bool) {
+	return b.BestOpposingFor(incomingSide, "", "")
+}
+
+// BestOpposingFor picks the highest-priority opposing liquidity entry while enforcing self-trade prevention
+// by skipping resting user orders belonging to the same userID or accountID.
+func (b *Book) BestOpposingFor(incomingSide, userID, accountID string) (OpposingSource, bool) {
+	isSelf := func(o *RestingOrder) bool {
+		if userID != "" && o.UserID == userID {
+			return true
+		}
+		if accountID != "" && o.AccountID == accountID {
+			return true
+		}
+		return false
+	}
+
 	if incomingSide == SideBuy {
 		var hasUser, hasSyn bool
 		var userOrd *RestingOrder
 		var userPx int64
-		if len(b.askPrices) > 0 {
-			lvl := b.asks[b.askPrices[0]]
-			if front := lvl.orders.Front(); front != nil {
-				userOrd = front.Value.(*RestingOrder)
-				userPx = userOrd.PriceMinor
+		for _, px := range b.askPrices {
+			lvl := b.asks[px]
+			for e := lvl.orders.Front(); e != nil; e = e.Next() {
+				cand := e.Value.(*RestingOrder)
+				if isSelf(cand) {
+					continue
+				}
+				userOrd = cand
+				userPx = cand.PriceMinor
 				hasUser = true
+				break
+			}
+			if hasUser {
+				break
 			}
 		}
 		var synLvl SyntheticLevel
@@ -357,12 +525,20 @@ func (b *Book) BestOpposing(incomingSide string) (OpposingSource, bool) {
 	var hasUser, hasSyn bool
 	var userOrd *RestingOrder
 	var userPx int64
-	if len(b.bidPrices) > 0 {
-		lvl := b.bids[b.bidPrices[0]]
-		if front := lvl.orders.Front(); front != nil {
-			userOrd = front.Value.(*RestingOrder)
-			userPx = userOrd.PriceMinor
+	for _, px := range b.bidPrices {
+		lvl := b.bids[px]
+		for e := lvl.orders.Front(); e != nil; e = e.Next() {
+			cand := e.Value.(*RestingOrder)
+			if isSelf(cand) {
+				continue
+			}
+			userOrd = cand
+			userPx = cand.PriceMinor
 			hasUser = true
+			break
+		}
+		if hasUser {
+			break
 		}
 	}
 	var synLvl SyntheticLevel
@@ -649,4 +825,12 @@ func insertSortedPrice(prices []int64, px int64, descending bool) []int64 {
 		idx++
 	}
 	return slices.Insert(prices, idx, px)
+}
+
+func (b *Book) saveSyntheticUndo() {
+	if b.undo != nil && !b.undo.synSaved {
+		b.undo.synSaved = true
+		b.undo.origSynBids = slices.Clone(b.synBids)
+		b.undo.origSynAsks = slices.Clone(b.synAsks)
+	}
 }

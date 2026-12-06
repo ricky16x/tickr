@@ -20,7 +20,6 @@ import (
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
 	userv1 "tickr/shared/gen/go/user/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const serviceName = "user-service"
@@ -46,7 +45,9 @@ func run() int {
 	}
 	if v := os.Getenv("USER_POSTGRES_DSN"); v != "" {
 		cfg.PostgresDSN = v
-	} else {
+	} else if v := os.Getenv("TRADING_POSTGRES_DSN"); v != "" {
+		cfg.PostgresDSN = v
+	} else if cfg.PostgresDSN == "" {
 		cfg.PostgresDSN = "postgres://tickr:tickr_dev_password@localhost:5432/tickr_trading?sslmode=disable"
 	}
 
@@ -74,7 +75,7 @@ func run() int {
 		log.Error("insecure configuration", "error", err)
 		return 1
 	}
-	accessTTL := envDuration("JWT_ACCESS_TTL", 15*time.Minute)
+	accessTTL := envDuration("JWT_ACCESS_TTL", 2*time.Minute)
 	refreshTTL := envDuration("JWT_REFRESH_TTL", 7*24*time.Hour)
 	tokens, err := pkgauth.NewTokenManager(jwtSecret, accessTTL)
 	if err != nil {
@@ -113,7 +114,12 @@ func run() int {
 	if ledgerAddr == "" {
 		ledgerAddr = "localhost:9086"
 	}
-	ledgerConn, err := grpc.NewClient(ledgerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	grpcClientOpts, err := pkgauth.InternalClientOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC client auth", "error", err)
+		return 1
+	}
+	ledgerConn, err := grpc.NewClient(ledgerAddr, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed to configure ledger gRPC client", "addr", ledgerAddr, "error", err)
 		return 1
@@ -146,7 +152,12 @@ func run() int {
 		Metrics:        reg,
 	})
 
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC server auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	userv1.RegisterUserServiceServer(grpcSrv, server.NewGRPCServer(st, tokens))
 
 	if err := health.ServeHTTPAndGRPC(

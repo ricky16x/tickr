@@ -1279,6 +1279,342 @@ func (x *ReconcilePortfolioResponse) GetDetails() []string {
 	return nil
 }
 
+type GetAvailableSharesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	InstrumentId  string                 `protobuf:"bytes,2,opt,name=instrument_id,json=instrumentId,proto3" json:"instrument_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAvailableSharesRequest) Reset() {
+	*x = GetAvailableSharesRequest{}
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAvailableSharesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAvailableSharesRequest) ProtoMessage() {}
+
+func (x *GetAvailableSharesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAvailableSharesRequest.ProtoReflect.Descriptor instead.
+func (*GetAvailableSharesRequest) Descriptor() ([]byte, []int) {
+	return file_portfolio_v1_portfolio_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *GetAvailableSharesRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *GetAvailableSharesRequest) GetInstrumentId() string {
+	if x != nil {
+		return x.InstrumentId
+	}
+	return ""
+}
+
+type GetAvailableSharesResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	TotalQuantity    int64                  `protobuf:"varint,1,opt,name=total_quantity,json=totalQuantity,proto3" json:"total_quantity,omitempty"`
+	ReservedQuantity int64                  `protobuf:"varint,2,opt,name=reserved_quantity,json=reservedQuantity,proto3" json:"reserved_quantity,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *GetAvailableSharesResponse) Reset() {
+	*x = GetAvailableSharesResponse{}
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAvailableSharesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAvailableSharesResponse) ProtoMessage() {}
+
+func (x *GetAvailableSharesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAvailableSharesResponse.ProtoReflect.Descriptor instead.
+func (*GetAvailableSharesResponse) Descriptor() ([]byte, []int) {
+	return file_portfolio_v1_portfolio_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *GetAvailableSharesResponse) GetTotalQuantity() int64 {
+	if x != nil {
+		return x.TotalQuantity
+	}
+	return 0
+}
+
+func (x *GetAvailableSharesResponse) GetReservedQuantity() int64 {
+	if x != nil {
+		return x.ReservedQuantity
+	}
+	return 0
+}
+
+type ReserveSecuritiesRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	AccountId      string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	UserId         string                 `protobuf:"bytes,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	InstrumentId   string                 `protobuf:"bytes,4,opt,name=instrument_id,json=instrumentId,proto3" json:"instrument_id,omitempty"`
+	OrderId        string                 `protobuf:"bytes,5,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Quantity       int64                  `protobuf:"varint,6,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ReserveSecuritiesRequest) Reset() {
+	*x = ReserveSecuritiesRequest{}
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReserveSecuritiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReserveSecuritiesRequest) ProtoMessage() {}
+
+func (x *ReserveSecuritiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReserveSecuritiesRequest.ProtoReflect.Descriptor instead.
+func (*ReserveSecuritiesRequest) Descriptor() ([]byte, []int) {
+	return file_portfolio_v1_portfolio_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ReserveSecuritiesRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *ReserveSecuritiesRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ReserveSecuritiesRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *ReserveSecuritiesRequest) GetInstrumentId() string {
+	if x != nil {
+		return x.InstrumentId
+	}
+	return ""
+}
+
+func (x *ReserveSecuritiesRequest) GetOrderId() string {
+	if x != nil {
+		return x.OrderId
+	}
+	return ""
+}
+
+func (x *ReserveSecuritiesRequest) GetQuantity() int64 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+type ReserveSecuritiesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ReservationId string                 `protobuf:"bytes,1,opt,name=reservation_id,json=reservationId,proto3" json:"reservation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReserveSecuritiesResponse) Reset() {
+	*x = ReserveSecuritiesResponse{}
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReserveSecuritiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReserveSecuritiesResponse) ProtoMessage() {}
+
+func (x *ReserveSecuritiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReserveSecuritiesResponse.ProtoReflect.Descriptor instead.
+func (*ReserveSecuritiesResponse) Descriptor() ([]byte, []int) {
+	return file_portfolio_v1_portfolio_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ReserveSecuritiesResponse) GetReservationId() string {
+	if x != nil {
+		return x.ReservationId
+	}
+	return ""
+}
+
+type ReleaseSecuritiesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ReservationId string                 `protobuf:"bytes,1,opt,name=reservation_id,json=reservationId,proto3" json:"reservation_id,omitempty"`
+	Quantity      int64                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`
+	Expire        bool                   `protobuf:"varint,3,opt,name=expire,proto3" json:"expire,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseSecuritiesRequest) Reset() {
+	*x = ReleaseSecuritiesRequest{}
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseSecuritiesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseSecuritiesRequest) ProtoMessage() {}
+
+func (x *ReleaseSecuritiesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseSecuritiesRequest.ProtoReflect.Descriptor instead.
+func (*ReleaseSecuritiesRequest) Descriptor() ([]byte, []int) {
+	return file_portfolio_v1_portfolio_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ReleaseSecuritiesRequest) GetReservationId() string {
+	if x != nil {
+		return x.ReservationId
+	}
+	return ""
+}
+
+func (x *ReleaseSecuritiesRequest) GetQuantity() int64 {
+	if x != nil {
+		return x.Quantity
+	}
+	return 0
+}
+
+func (x *ReleaseSecuritiesRequest) GetExpire() bool {
+	if x != nil {
+		return x.Expire
+	}
+	return false
+}
+
+type ReleaseSecuritiesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Released      bool                   `protobuf:"varint,1,opt,name=released,proto3" json:"released,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseSecuritiesResponse) Reset() {
+	*x = ReleaseSecuritiesResponse{}
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseSecuritiesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseSecuritiesResponse) ProtoMessage() {}
+
+func (x *ReleaseSecuritiesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_portfolio_v1_portfolio_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseSecuritiesResponse.ProtoReflect.Descriptor instead.
+func (*ReleaseSecuritiesResponse) Descriptor() ([]byte, []int) {
+	return file_portfolio_v1_portfolio_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ReleaseSecuritiesResponse) GetReleased() bool {
+	if x != nil {
+		return x.Released
+	}
+	return false
+}
+
 var File_portfolio_v1_portfolio_proto protoreflect.FileDescriptor
 
 const file_portfolio_v1_portfolio_proto_rawDesc = "" +
@@ -1401,7 +1737,30 @@ const file_portfolio_v1_portfolio_proto_rawDesc = "" +
 	"\x0echecked_orders\x18\x05 \x01(\x03R\rcheckedOrders\x12+\n" +
 	"\x11discrepancy_count\x18\x06 \x01(\x03R\x10discrepancyCount\x12%\n" +
 	"\x0erepaired_count\x18\a \x01(\x03R\rrepairedCount\x12\x18\n" +
-	"\adetails\x18\b \x03(\tR\adetails2\xfc\x04\n" +
+	"\adetails\x18\b \x03(\tR\adetails\"_\n" +
+	"\x19GetAvailableSharesRequest\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x01 \x01(\tR\taccountId\x12#\n" +
+	"\rinstrument_id\x18\x02 \x01(\tR\finstrumentId\"p\n" +
+	"\x1aGetAvailableSharesResponse\x12%\n" +
+	"\x0etotal_quantity\x18\x01 \x01(\x03R\rtotalQuantity\x12+\n" +
+	"\x11reserved_quantity\x18\x02 \x01(\x03R\x10reservedQuantity\"\xd7\x01\n" +
+	"\x18ReserveSecuritiesRequest\x12'\n" +
+	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x17\n" +
+	"\auser_id\x18\x03 \x01(\tR\x06userId\x12#\n" +
+	"\rinstrument_id\x18\x04 \x01(\tR\finstrumentId\x12\x19\n" +
+	"\border_id\x18\x05 \x01(\tR\aorderId\x12\x1a\n" +
+	"\bquantity\x18\x06 \x01(\x03R\bquantity\"B\n" +
+	"\x19ReserveSecuritiesResponse\x12%\n" +
+	"\x0ereservation_id\x18\x01 \x01(\tR\rreservationId\"u\n" +
+	"\x18ReleaseSecuritiesRequest\x12%\n" +
+	"\x0ereservation_id\x18\x01 \x01(\tR\rreservationId\x12\x1a\n" +
+	"\bquantity\x18\x02 \x01(\x03R\bquantity\x12\x16\n" +
+	"\x06expire\x18\x03 \x01(\bR\x06expire\"7\n" +
+	"\x19ReleaseSecuritiesResponse\x12\x1a\n" +
+	"\breleased\x18\x01 \x01(\bR\breleased2\xd5\a\n" +
 	"\x10PortfolioService\x12[\n" +
 	"\n" +
 	"GetSummary\x12%.tickr.portfolio.v1.GetSummaryRequest\x1a&.tickr.portfolio.v1.GetSummaryResponse\x12d\n" +
@@ -1410,7 +1769,10 @@ const file_portfolio_v1_portfolio_proto_rawDesc = "" +
 	"ListTrades\x12%.tickr.portfolio.v1.ListTradesRequest\x1a&.tickr.portfolio.v1.ListTradesResponse\x12g\n" +
 	"\x0eGetPerformance\x12).tickr.portfolio.v1.GetPerformanceRequest\x1a*.tickr.portfolio.v1.GetPerformanceResponse\x12j\n" +
 	"\x0fTriggerSnapshot\x12*.tickr.portfolio.v1.TriggerSnapshotRequest\x1a+.tickr.portfolio.v1.TriggerSnapshotResponse\x12s\n" +
-	"\x12ReconcilePortfolio\x12-.tickr.portfolio.v1.ReconcilePortfolioRequest\x1a..tickr.portfolio.v1.ReconcilePortfolioResponseB\xc0\x01\n" +
+	"\x12ReconcilePortfolio\x12-.tickr.portfolio.v1.ReconcilePortfolioRequest\x1a..tickr.portfolio.v1.ReconcilePortfolioResponse\x12s\n" +
+	"\x12GetAvailableShares\x12-.tickr.portfolio.v1.GetAvailableSharesRequest\x1a..tickr.portfolio.v1.GetAvailableSharesResponse\x12p\n" +
+	"\x11ReserveSecurities\x12,.tickr.portfolio.v1.ReserveSecuritiesRequest\x1a-.tickr.portfolio.v1.ReserveSecuritiesResponse\x12p\n" +
+	"\x11ReleaseSecurities\x12,.tickr.portfolio.v1.ReleaseSecuritiesRequest\x1a-.tickr.portfolio.v1.ReleaseSecuritiesResponseB\xc0\x01\n" +
 	"\x16com.tickr.portfolio.v1B\x0ePortfolioProtoP\x01Z,tickr/shared/gen/go/portfolio/v1;portfoliov1\xa2\x02\x03TPX\xaa\x02\x12Tickr.Portfolio.V1\xca\x02\x12Tickr\\Portfolio\\V1\xe2\x02\x1eTickr\\Portfolio\\V1\\GPBMetadata\xea\x02\x14Tickr::Portfolio::V1b\x06proto3"
 
 var (
@@ -1425,7 +1787,7 @@ func file_portfolio_v1_portfolio_proto_rawDescGZIP() []byte {
 	return file_portfolio_v1_portfolio_proto_rawDescData
 }
 
-var file_portfolio_v1_portfolio_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_portfolio_v1_portfolio_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_portfolio_v1_portfolio_proto_goTypes = []any{
 	(*CurrencySummary)(nil),            // 0: tickr.portfolio.v1.CurrencySummary
 	(*GetSummaryRequest)(nil),          // 1: tickr.portfolio.v1.GetSummaryRequest
@@ -1443,40 +1805,46 @@ var file_portfolio_v1_portfolio_proto_goTypes = []any{
 	(*TriggerSnapshotResponse)(nil),    // 13: tickr.portfolio.v1.TriggerSnapshotResponse
 	(*ReconcilePortfolioRequest)(nil),  // 14: tickr.portfolio.v1.ReconcilePortfolioRequest
 	(*ReconcilePortfolioResponse)(nil), // 15: tickr.portfolio.v1.ReconcilePortfolioResponse
-	(*v1.Money)(nil),                   // 16: tickr.common.v1.Money
-	(*timestamppb.Timestamp)(nil),      // 17: google.protobuf.Timestamp
+	(*GetAvailableSharesRequest)(nil),  // 16: tickr.portfolio.v1.GetAvailableSharesRequest
+	(*GetAvailableSharesResponse)(nil), // 17: tickr.portfolio.v1.GetAvailableSharesResponse
+	(*ReserveSecuritiesRequest)(nil),   // 18: tickr.portfolio.v1.ReserveSecuritiesRequest
+	(*ReserveSecuritiesResponse)(nil),  // 19: tickr.portfolio.v1.ReserveSecuritiesResponse
+	(*ReleaseSecuritiesRequest)(nil),   // 20: tickr.portfolio.v1.ReleaseSecuritiesRequest
+	(*ReleaseSecuritiesResponse)(nil),  // 21: tickr.portfolio.v1.ReleaseSecuritiesResponse
+	(*v1.Money)(nil),                   // 22: tickr.common.v1.Money
+	(*timestamppb.Timestamp)(nil),      // 23: google.protobuf.Timestamp
 }
 var file_portfolio_v1_portfolio_proto_depIdxs = []int32{
-	16, // 0: tickr.portfolio.v1.CurrencySummary.cash_available:type_name -> tickr.common.v1.Money
-	16, // 1: tickr.portfolio.v1.CurrencySummary.cash_reserved:type_name -> tickr.common.v1.Money
-	16, // 2: tickr.portfolio.v1.CurrencySummary.cash_total:type_name -> tickr.common.v1.Money
-	16, // 3: tickr.portfolio.v1.CurrencySummary.holdings_market_value:type_name -> tickr.common.v1.Money
-	16, // 4: tickr.portfolio.v1.CurrencySummary.total_cost_basis:type_name -> tickr.common.v1.Money
-	16, // 5: tickr.portfolio.v1.CurrencySummary.realized_pnl:type_name -> tickr.common.v1.Money
-	16, // 6: tickr.portfolio.v1.CurrencySummary.unrealized_pnl:type_name -> tickr.common.v1.Money
-	16, // 7: tickr.portfolio.v1.CurrencySummary.total_equity:type_name -> tickr.common.v1.Money
+	22, // 0: tickr.portfolio.v1.CurrencySummary.cash_available:type_name -> tickr.common.v1.Money
+	22, // 1: tickr.portfolio.v1.CurrencySummary.cash_reserved:type_name -> tickr.common.v1.Money
+	22, // 2: tickr.portfolio.v1.CurrencySummary.cash_total:type_name -> tickr.common.v1.Money
+	22, // 3: tickr.portfolio.v1.CurrencySummary.holdings_market_value:type_name -> tickr.common.v1.Money
+	22, // 4: tickr.portfolio.v1.CurrencySummary.total_cost_basis:type_name -> tickr.common.v1.Money
+	22, // 5: tickr.portfolio.v1.CurrencySummary.realized_pnl:type_name -> tickr.common.v1.Money
+	22, // 6: tickr.portfolio.v1.CurrencySummary.unrealized_pnl:type_name -> tickr.common.v1.Money
+	22, // 7: tickr.portfolio.v1.CurrencySummary.total_equity:type_name -> tickr.common.v1.Money
 	0,  // 8: tickr.portfolio.v1.GetSummaryResponse.accounts:type_name -> tickr.portfolio.v1.CurrencySummary
-	17, // 9: tickr.portfolio.v1.GetSummaryResponse.evaluated_at:type_name -> google.protobuf.Timestamp
-	16, // 10: tickr.portfolio.v1.PositionEntry.avg_cost:type_name -> tickr.common.v1.Money
-	16, // 11: tickr.portfolio.v1.PositionEntry.total_cost:type_name -> tickr.common.v1.Money
-	16, // 12: tickr.portfolio.v1.PositionEntry.market_price:type_name -> tickr.common.v1.Money
-	16, // 13: tickr.portfolio.v1.PositionEntry.market_value:type_name -> tickr.common.v1.Money
-	16, // 14: tickr.portfolio.v1.PositionEntry.realized_pnl:type_name -> tickr.common.v1.Money
-	16, // 15: tickr.portfolio.v1.PositionEntry.unrealized_pnl:type_name -> tickr.common.v1.Money
-	17, // 16: tickr.portfolio.v1.PositionEntry.updated_at:type_name -> google.protobuf.Timestamp
+	23, // 9: tickr.portfolio.v1.GetSummaryResponse.evaluated_at:type_name -> google.protobuf.Timestamp
+	22, // 10: tickr.portfolio.v1.PositionEntry.avg_cost:type_name -> tickr.common.v1.Money
+	22, // 11: tickr.portfolio.v1.PositionEntry.total_cost:type_name -> tickr.common.v1.Money
+	22, // 12: tickr.portfolio.v1.PositionEntry.market_price:type_name -> tickr.common.v1.Money
+	22, // 13: tickr.portfolio.v1.PositionEntry.market_value:type_name -> tickr.common.v1.Money
+	22, // 14: tickr.portfolio.v1.PositionEntry.realized_pnl:type_name -> tickr.common.v1.Money
+	22, // 15: tickr.portfolio.v1.PositionEntry.unrealized_pnl:type_name -> tickr.common.v1.Money
+	23, // 16: tickr.portfolio.v1.PositionEntry.updated_at:type_name -> google.protobuf.Timestamp
 	3,  // 17: tickr.portfolio.v1.ListPositionsResponse.positions:type_name -> tickr.portfolio.v1.PositionEntry
-	16, // 18: tickr.portfolio.v1.TradeExecutionRecord.price:type_name -> tickr.common.v1.Money
-	16, // 19: tickr.portfolio.v1.TradeExecutionRecord.notional:type_name -> tickr.common.v1.Money
-	16, // 20: tickr.portfolio.v1.TradeExecutionRecord.realized_pnl:type_name -> tickr.common.v1.Money
-	17, // 21: tickr.portfolio.v1.TradeExecutionRecord.executed_at:type_name -> google.protobuf.Timestamp
-	17, // 22: tickr.portfolio.v1.TradeExecutionRecord.settled_at:type_name -> google.protobuf.Timestamp
+	22, // 18: tickr.portfolio.v1.TradeExecutionRecord.price:type_name -> tickr.common.v1.Money
+	22, // 19: tickr.portfolio.v1.TradeExecutionRecord.notional:type_name -> tickr.common.v1.Money
+	22, // 20: tickr.portfolio.v1.TradeExecutionRecord.realized_pnl:type_name -> tickr.common.v1.Money
+	23, // 21: tickr.portfolio.v1.TradeExecutionRecord.executed_at:type_name -> google.protobuf.Timestamp
+	23, // 22: tickr.portfolio.v1.TradeExecutionRecord.settled_at:type_name -> google.protobuf.Timestamp
 	6,  // 23: tickr.portfolio.v1.ListTradesResponse.trades:type_name -> tickr.portfolio.v1.TradeExecutionRecord
-	16, // 24: tickr.portfolio.v1.PortfolioSnapshotPoint.cash_total:type_name -> tickr.common.v1.Money
-	16, // 25: tickr.portfolio.v1.PortfolioSnapshotPoint.holdings_market_value:type_name -> tickr.common.v1.Money
-	16, // 26: tickr.portfolio.v1.PortfolioSnapshotPoint.total_equity:type_name -> tickr.common.v1.Money
-	16, // 27: tickr.portfolio.v1.PortfolioSnapshotPoint.realized_pnl:type_name -> tickr.common.v1.Money
-	16, // 28: tickr.portfolio.v1.PortfolioSnapshotPoint.unrealized_pnl:type_name -> tickr.common.v1.Money
-	17, // 29: tickr.portfolio.v1.PortfolioSnapshotPoint.captured_at:type_name -> google.protobuf.Timestamp
+	22, // 24: tickr.portfolio.v1.PortfolioSnapshotPoint.cash_total:type_name -> tickr.common.v1.Money
+	22, // 25: tickr.portfolio.v1.PortfolioSnapshotPoint.holdings_market_value:type_name -> tickr.common.v1.Money
+	22, // 26: tickr.portfolio.v1.PortfolioSnapshotPoint.total_equity:type_name -> tickr.common.v1.Money
+	22, // 27: tickr.portfolio.v1.PortfolioSnapshotPoint.realized_pnl:type_name -> tickr.common.v1.Money
+	22, // 28: tickr.portfolio.v1.PortfolioSnapshotPoint.unrealized_pnl:type_name -> tickr.common.v1.Money
+	23, // 29: tickr.portfolio.v1.PortfolioSnapshotPoint.captured_at:type_name -> google.protobuf.Timestamp
 	9,  // 30: tickr.portfolio.v1.GetPerformanceResponse.snapshots:type_name -> tickr.portfolio.v1.PortfolioSnapshotPoint
 	1,  // 31: tickr.portfolio.v1.PortfolioService.GetSummary:input_type -> tickr.portfolio.v1.GetSummaryRequest
 	4,  // 32: tickr.portfolio.v1.PortfolioService.ListPositions:input_type -> tickr.portfolio.v1.ListPositionsRequest
@@ -1484,14 +1852,20 @@ var file_portfolio_v1_portfolio_proto_depIdxs = []int32{
 	10, // 34: tickr.portfolio.v1.PortfolioService.GetPerformance:input_type -> tickr.portfolio.v1.GetPerformanceRequest
 	12, // 35: tickr.portfolio.v1.PortfolioService.TriggerSnapshot:input_type -> tickr.portfolio.v1.TriggerSnapshotRequest
 	14, // 36: tickr.portfolio.v1.PortfolioService.ReconcilePortfolio:input_type -> tickr.portfolio.v1.ReconcilePortfolioRequest
-	2,  // 37: tickr.portfolio.v1.PortfolioService.GetSummary:output_type -> tickr.portfolio.v1.GetSummaryResponse
-	5,  // 38: tickr.portfolio.v1.PortfolioService.ListPositions:output_type -> tickr.portfolio.v1.ListPositionsResponse
-	8,  // 39: tickr.portfolio.v1.PortfolioService.ListTrades:output_type -> tickr.portfolio.v1.ListTradesResponse
-	11, // 40: tickr.portfolio.v1.PortfolioService.GetPerformance:output_type -> tickr.portfolio.v1.GetPerformanceResponse
-	13, // 41: tickr.portfolio.v1.PortfolioService.TriggerSnapshot:output_type -> tickr.portfolio.v1.TriggerSnapshotResponse
-	15, // 42: tickr.portfolio.v1.PortfolioService.ReconcilePortfolio:output_type -> tickr.portfolio.v1.ReconcilePortfolioResponse
-	37, // [37:43] is the sub-list for method output_type
-	31, // [31:37] is the sub-list for method input_type
+	16, // 37: tickr.portfolio.v1.PortfolioService.GetAvailableShares:input_type -> tickr.portfolio.v1.GetAvailableSharesRequest
+	18, // 38: tickr.portfolio.v1.PortfolioService.ReserveSecurities:input_type -> tickr.portfolio.v1.ReserveSecuritiesRequest
+	20, // 39: tickr.portfolio.v1.PortfolioService.ReleaseSecurities:input_type -> tickr.portfolio.v1.ReleaseSecuritiesRequest
+	2,  // 40: tickr.portfolio.v1.PortfolioService.GetSummary:output_type -> tickr.portfolio.v1.GetSummaryResponse
+	5,  // 41: tickr.portfolio.v1.PortfolioService.ListPositions:output_type -> tickr.portfolio.v1.ListPositionsResponse
+	8,  // 42: tickr.portfolio.v1.PortfolioService.ListTrades:output_type -> tickr.portfolio.v1.ListTradesResponse
+	11, // 43: tickr.portfolio.v1.PortfolioService.GetPerformance:output_type -> tickr.portfolio.v1.GetPerformanceResponse
+	13, // 44: tickr.portfolio.v1.PortfolioService.TriggerSnapshot:output_type -> tickr.portfolio.v1.TriggerSnapshotResponse
+	15, // 45: tickr.portfolio.v1.PortfolioService.ReconcilePortfolio:output_type -> tickr.portfolio.v1.ReconcilePortfolioResponse
+	17, // 46: tickr.portfolio.v1.PortfolioService.GetAvailableShares:output_type -> tickr.portfolio.v1.GetAvailableSharesResponse
+	19, // 47: tickr.portfolio.v1.PortfolioService.ReserveSecurities:output_type -> tickr.portfolio.v1.ReserveSecuritiesResponse
+	21, // 48: tickr.portfolio.v1.PortfolioService.ReleaseSecurities:output_type -> tickr.portfolio.v1.ReleaseSecuritiesResponse
+	40, // [40:49] is the sub-list for method output_type
+	31, // [31:40] is the sub-list for method input_type
 	31, // [31:31] is the sub-list for extension type_name
 	31, // [31:31] is the sub-list for extension extendee
 	0,  // [0:31] is the sub-list for field type_name
@@ -1508,7 +1882,7 @@ func file_portfolio_v1_portfolio_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portfolio_v1_portfolio_proto_rawDesc), len(file_portfolio_v1_portfolio_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

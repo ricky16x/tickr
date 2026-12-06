@@ -10,6 +10,7 @@ option go_package = "tickr/shared/gen/go/matching/v1;matchingv1";
 // MatchingService exposes per-instrument deterministic order-matching commands.
 service MatchingService {
   rpc EnqueueCommand(EnqueueCommandRequest) returns (EnqueueCommandResponse);
+  rpc GetCommandResult(GetCommandResultRequest) returns (EnqueueCommandResponse);
   rpc UpdateSyntheticBook(UpdateSyntheticBookRequest) returns (UpdateSyntheticBookResponse);
   rpc EvaluatePriceTick(EvaluatePriceTickRequest) returns (EvaluatePriceTickResponse);
   rpc GetBookSnapshot(GetBookSnapshotRequest) returns (GetBookSnapshotResponse);
@@ -40,6 +41,11 @@ message EnqueueCommandRequest {
   string reservation_id = 14;
   google.protobuf.Timestamp expires_at = 15;
   string correlation_id = 16;
+  tickr.common.v1.Money max_price = 17;
+}
+
+message GetCommandResultRequest {
+  string command_id = 1;
 }
 
 message TradeSummary {
@@ -68,6 +74,7 @@ message EnqueueCommandResponse {
   repeated TradeSummary trades = 8;
   string rejection_reason = 9;
   bool duplicate = 10;
+  int64 cumulative_notional_minor = 11;
 }
 
 message SyntheticLevel {

@@ -24,7 +24,6 @@ import (
 	marketv1 "tickr/shared/gen/go/market/v1"
 	portfoliov1 "tickr/shared/gen/go/portfolio/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const serviceName = "portfolio-service"
@@ -107,14 +106,19 @@ func run() int {
 		}
 	}
 
-	ledgerConn, err := grpc.NewClient(envOrDefault("LEDGER_GRPC_ADDR", "localhost:9086"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	grpcClientOpts, err := pkgauth.InternalClientOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC client auth", "error", err)
+		return 1
+	}
+	ledgerConn, err := grpc.NewClient(envOrDefault("LEDGER_GRPC_ADDR", "localhost:9086"), grpcClientOpts...)
 	if err != nil {
 		log.Error("failed configuring ledger grpc client", "error", err)
 		return 1
 	}
 	defer func() { _ = ledgerConn.Close() }()
 
-	marketConn, err := grpc.NewClient(envOrDefault("MARKET_DATA_GRPC_ADDR", "localhost:9083"), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	marketConn, err := grpc.NewClient(envOrDefault("MARKET_DATA_GRPC_ADDR", "localhost:9083"), grpcClientOpts...)
 	if err != nil {
 		log.Error("failed configuring market-data grpc client", "error", err)
 		return 1
@@ -171,6 +175,8 @@ func run() int {
 			Workers:            4,
 			MaxRetries:         3,
 			RetryBackoff:       100 * time.Millisecond,
+			MaxRetryBackoff:    15 * time.Second,
+			RetryUntilSuccess:  true,
 			DeadLetterTopic:    "system.deadletter.events",
 			DeadLetterProducer: producer,
 			OnDeadLetter: func(c context.Context, topic, _ string, raw []byte, cause error) {
@@ -234,7 +240,12 @@ func run() int {
 		Metrics:     reg,
 	})
 
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC server auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	portfoliov1.RegisterPortfolioServiceServer(grpcSrv, server.NewGRPCServer(coord))
 
 	exitCode := 0

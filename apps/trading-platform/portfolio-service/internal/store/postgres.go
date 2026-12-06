@@ -20,6 +20,7 @@ import (
 	"tickr/pkg/events"
 	"tickr/pkg/kafka"
 	"tickr/pkg/money"
+	"tickr/pkg/outbox"
 )
 
 // TradeLeg describes one user-side settlement leg extracted from a matching TradeRecord.
@@ -161,6 +162,165 @@ func NewPostgresStore(pool *pgxpool.Pool) *PostgresStore {
 	return &PostgresStore{pool: pool}
 }
 
+// GetAvailableShares returns authoritative total and reserved shares for accountID + instrumentID.
+func (s *PostgresStore) GetAvailableShares(ctx context.Context, accountID, instrumentID string) (totalQty int64, reservedQty int64, err error) {
+	err = s.pool.QueryRow(ctx, `
+		SELECT total_quantity, reserved_quantity
+		FROM positions
+		WHERE account_id = $1 AND instrument_id = $2`,
+		accountID, instrumentID,
+	).Scan(&totalQty, &reservedQty)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, 0, nil
+	}
+	return totalQty, reservedQty, err
+}
+
+// ReserveSecurities atomically reserves qty shares inside positions + security_reservations.
+func (s *PostgresStore) ReserveSecurities(
+	ctx context.Context,
+	idempotencyKey, accountID, userID, instrumentID, orderID string,
+	qty int64,
+) (string, error) {
+	if qty <= 0 {
+		return "", apperrors.New(apperrors.CodeInvalidArgument, "security reservation quantity must be positive")
+	}
+	var resID string
+	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var existingID string
+		err := tx.QueryRow(ctx, `SELECT id FROM security_reservations WHERE idempotency_key = $1`, idempotencyKey).Scan(&existingID)
+		if err == nil {
+			resID = existingID
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
+		var totalQty, reservedQty int64
+		err = tx.QueryRow(ctx, `
+			SELECT total_quantity, reserved_quantity
+			FROM positions
+			WHERE account_id = $1 AND instrument_id = $2
+			FOR UPDATE`, accountID, instrumentID,
+		).Scan(&totalQty, &reservedQty)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.New(apperrors.CodeConflict, "insufficient securities available to sell")
+		}
+		if err != nil {
+			return err
+		}
+		if totalQty-reservedQty < qty {
+			return apperrors.New(apperrors.CodeConflict, "insufficient unreserved securities available to sell")
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE positions
+			SET reserved_quantity = reserved_quantity + $3, updated_at = NOW()
+			WHERE account_id = $1 AND instrument_id = $2`,
+			accountID, instrumentID, qty,
+		); err != nil {
+			return err
+		}
+
+		resID = uuid.NewString()
+		_, err = tx.Exec(ctx, `
+			INSERT INTO security_reservations (
+				id, idempotency_key, account_id, user_id, instrument_id, reference_id,
+				original_quantity, remaining_quantity, settled_quantity, status
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 0, 'ACTIVE')`,
+			resID, idempotencyKey, accountID, userID, instrumentID, orderID, qty,
+		)
+		return err
+	})
+	return resID, err
+}
+
+// ReleaseSecurities releases unused or cancelled reserved share quantities back to available holdings,
+// acquiring positions FOR UPDATE before security_reservations FOR UPDATE consistently with FinalizeSellSettlement.
+func (s *PostgresStore) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
+	if strings.TrimSpace(reservationID) == "" {
+		return nil
+	}
+	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var acctID, instID, initStatus string
+		err := tx.QueryRow(ctx, `
+			SELECT account_id, instrument_id, status
+			FROM security_reservations
+			WHERE id = $1`, reservationID,
+		).Scan(&acctID, &instID, &initStatus)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if initStatus == "RELEASED" || initStatus == "EXPIRED" || initStatus == "SETTLED" {
+			return nil
+		}
+
+		var dummy int64
+		if err := tx.QueryRow(ctx, `
+			SELECT reserved_quantity FROM positions
+			WHERE account_id = $1 AND instrument_id = $2
+			FOR UPDATE`, acctID, instID,
+		).Scan(&dummy); err != nil {
+			return err
+		}
+
+		var remQty, settledQty int64
+		var status string
+		if err := tx.QueryRow(ctx, `
+			SELECT remaining_quantity, settled_quantity, status
+			FROM security_reservations
+			WHERE id = $1
+			FOR UPDATE`, reservationID,
+		).Scan(&remQty, &settledQty, &status); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if remQty == 0 || status == "RELEASED" || status == "EXPIRED" || status == "SETTLED" {
+			return nil
+		}
+
+		releaseAmt := qty
+		if releaseAmt <= 0 || releaseAmt > remQty {
+			releaseAmt = remQty
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE positions
+			SET reserved_quantity = GREATEST(0, reserved_quantity - $3), updated_at = NOW()
+			WHERE account_id = $1 AND instrument_id = $2`,
+			acctID, instID, releaseAmt,
+		); err != nil {
+			return err
+		}
+
+		newRem := remQty - releaseAmt
+		newStatus := status
+		if newRem == 0 {
+			if expire {
+				newStatus = "EXPIRED"
+			} else if settledQty > 0 {
+				newStatus = "PARTIALLY_SETTLED"
+			} else {
+				newStatus = "RELEASED"
+			}
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE security_reservations
+			SET remaining_quantity = $2, status = $3, updated_at = NOW()
+			WHERE id = $1`,
+			reservationID, newRem, newStatus,
+		)
+		return err
+	})
+}
+
 // Pool exposes the underlying pool for operational checks cleanly.
 func (s *PostgresStore) Pool() *pgxpool.Pool {
 	return s.pool
@@ -270,25 +430,21 @@ func (s *PostgresStore) FinalizeBuySettlement(
 	return outPos, err
 }
 
-// FinalizeSellSettlement atomically updates positions & realized P&L, consumes security_reservations,
-// marks trade_settlements SETTLED, and emits trading.positions.updated + system.audit.events outbox rows.
-func (s *PostgresStore) FinalizeSellSettlement(
-	ctx context.Context,
-	leg TradeLeg,
-	ledgerSettlementID, ledgerTxID string,
-) (domain.Position, int64, error) {
-	var outPos domain.Position
-	var realizedDelta int64
+// PrepareSellSettlement atomically verifies and debits the seller's position + security_reservation
+// BEFORE crediting cash proceeds in ledger-service, recording intermediate status POSITION_DEBITED.
+// Returns (true, nil) if the SELL leg is already SETTLED.
+func (s *PostgresStore) PrepareSellSettlement(ctx context.Context, leg TradeLeg) (bool, error) {
+	var alreadySettled bool
 	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		alreadySettled, err := s.lockAndClaimSettlementTx(ctx, tx, leg)
+		status, _, err := s.lockAndClaimSettlementStatusTx(ctx, tx, leg)
 		if err != nil {
 			return err
 		}
-		if alreadySettled {
-			pos, pErr := loadPositionTx(ctx, tx, leg.AccountID, leg.InstrumentID)
-			if pErr == nil {
-				outPos = pos
-			}
+		if status == "SETTLED" {
+			alreadySettled = true
+			return nil
+		}
+		if status == "POSITION_DEBITED" {
 			return nil
 		}
 
@@ -312,6 +468,76 @@ func (s *PostgresStore) FinalizeSellSettlement(
 		if leg.ReservationID != "" {
 			if err := consumeSecurityReservationTx(ctx, tx, leg.ReservationID, leg.Quantity); err != nil {
 				return err
+			}
+		}
+
+		_, err = tx.Exec(ctx, `
+			UPDATE trade_settlements
+			SET status = 'POSITION_DEBITED',
+			    realized_pnl_minor = $3,
+			    attempts = attempts + 1,
+			    last_error = ''
+			WHERE trade_id = $1 AND side = $2`,
+			leg.TradeID, leg.Side, delta,
+		)
+		return err
+	})
+	return alreadySettled, err
+}
+
+// FinalizeSellSettlement atomically transitions a prepared (or pending) SELL settlement to SETTLED
+// and emits trading.positions.updated + system.audit.events outbox rows.
+func (s *PostgresStore) FinalizeSellSettlement(
+	ctx context.Context,
+	leg TradeLeg,
+	ledgerSettlementID, ledgerTxID string,
+) (domain.Position, int64, error) {
+	var outPos domain.Position
+	var realizedDelta int64
+	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		status, storedPnL, err := s.lockAndClaimSettlementStatusTx(ctx, tx, leg)
+		if err != nil {
+			return err
+		}
+		if status == "SETTLED" {
+			pos, pErr := loadPositionTx(ctx, tx, leg.AccountID, leg.InstrumentID)
+			if pErr == nil {
+				outPos = pos
+			}
+			realizedDelta = storedPnL
+			return nil
+		}
+
+		var nextPos domain.Position
+		delta := storedPnL
+		if status == "POSITION_DEBITED" {
+			pos, pErr := loadPositionTx(ctx, tx, leg.AccountID, leg.InstrumentID)
+			if pErr != nil {
+				return pErr
+			}
+			nextPos = pos
+		} else {
+			pos, pErr := loadPositionForUpdateTx(ctx, tx, leg.AccountID, leg.InstrumentID)
+			if pErr != nil {
+				return pErr
+			}
+			if pos.TotalCostMinor == 0 && pos.TotalQuantity > 0 && pos.AvgCostMinor > 0 {
+				pos.TotalCostMinor = pos.TotalQuantity * pos.AvgCostMinor
+			}
+
+			nextPos, delta, err = domain.ApplySellFill(pos, leg.Quantity, leg.PriceMinor)
+			if err != nil {
+				return err
+			}
+			nextPos.UpdatedAt = time.Now().UTC()
+			if err := upsertPositionTx(ctx, tx, nextPos); err != nil {
+				return err
+			}
+
+			if leg.ReservationID != "" {
+				if err := consumeSecurityReservationTx(ctx, tx, leg.ReservationID, leg.Quantity); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -354,7 +580,7 @@ func (s *PostgresStore) MarkSettlementFailed(ctx context.Context, leg TradeLeg, 
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'FAILED', 1, $15)
 			ON CONFLICT (trade_id, side) DO UPDATE
-			SET status = CASE WHEN trade_settlements.status = 'SETTLED' THEN 'SETTLED' ELSE 'FAILED' END,
+			SET status = CASE WHEN trade_settlements.status IN ('SETTLED', 'POSITION_DEBITED') THEN trade_settlements.status ELSE 'FAILED' END,
 			    attempts = trade_settlements.attempts + 1,
 			    last_error = $15`,
 			uuid.NewString(), leg.TradeID, leg.Side, leg.OrderID, leg.UserID, leg.AccountID, leg.InstrumentID,
@@ -762,98 +988,30 @@ func (s *PostgresStore) CheckConsistency(ctx context.Context, userID string, rep
 	return rep, nil
 }
 
-// PublishPendingOutbox publishes up to batchSize pending portfolio_outbox rows to Kafka.
+// PublishPendingOutbox publishes up to batchSize pending portfolio_outbox rows via shared pkg/outbox.
 func (s *PostgresStore) PublishPendingOutbox(ctx context.Context, producer *kafka.Producer, batchSize int) (int, error) {
-	if producer == nil {
-		return 0, nil
-	}
-	if batchSize <= 0 {
-		batchSize = 50
-	}
-	type outboxRow struct {
-		id         string
-		topic      string
-		partKey    string
-		payload    []byte
-		retryCount int
-	}
-	var batch []outboxRow
-	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id, topic, partition_key, payload, retry_count
-			FROM portfolio_outbox
-			WHERE status = 'PENDING' AND next_attempt_at <= NOW()
-			ORDER BY created_at ASC
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED`, batchSize)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var r outboxRow
-			if err := rows.Scan(&r.id, &r.topic, &r.partKey, &r.payload, &r.retryCount); err != nil {
-				return err
-			}
-			batch = append(batch, r)
-		}
-		return rows.Err()
-	})
+	r, err := outbox.NewRelay(s.pool, outbox.Config{Table: "portfolio_outbox"})
 	if err != nil {
 		return 0, err
 	}
-
-	published := 0
-	for _, r := range batch {
-		var env events.Envelope
-		if err := json.Unmarshal(r.payload, &env); err != nil {
-			_, _ = s.pool.Exec(ctx, `UPDATE portfolio_outbox SET status = 'FAILED', last_error = $2 WHERE id = $1`, r.id, err.Error())
-			continue
-		}
-		if err := producer.Publish(ctx, r.topic, r.partKey, env); err != nil {
-			backoffSec := min(1<<(min(r.retryCount, 5)), 30)
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE portfolio_outbox
-				SET retry_count = retry_count + 1,
-				    last_error = $2,
-				    next_attempt_at = NOW() + ($3 * INTERVAL '1 second')
-				WHERE id = $1`, r.id, err.Error(), backoffSec)
-			continue
-		}
-		if _, err := s.pool.Exec(ctx, `UPDATE portfolio_outbox SET status = 'PUBLISHED', published_at = NOW(), last_error = '' WHERE id = $1`, r.id); err == nil {
-			published++
-		}
-	}
-	return published, nil
+	return r.PublishPending(ctx, producer, batchSize)
 }
 
 // RunOutboxRelay polls portfolio_outbox until ctx is cancelled.
 func (s *PostgresStore) RunOutboxRelay(ctx context.Context, producer *kafka.Producer, interval time.Duration, log *slog.Logger) {
-	if producer == nil {
+	r, err := outbox.NewRelay(s.pool, outbox.Config{Table: "portfolio_outbox"})
+	if err != nil {
 		return
 	}
-	if interval <= 0 {
-		interval = 100 * time.Millisecond
-	}
-	if log == nil {
-		log = slog.Default()
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if _, err := s.PublishPendingOutbox(ctx, producer, 50); err != nil && ctx.Err() == nil {
-				log.Warn("portfolio outbox relay error", "error", err)
-			}
-		}
-	}
+	r.Run(ctx, producer, interval, log)
 }
 
 func (s *PostgresStore) lockAndClaimSettlementTx(ctx context.Context, tx pgx.Tx, leg TradeLeg) (bool, error) {
+	status, _, err := s.lockAndClaimSettlementStatusTx(ctx, tx, leg)
+	return status == "SETTLED", err
+}
+
+func (s *PostgresStore) lockAndClaimSettlementStatusTx(ctx context.Context, tx pgx.Tx, leg TradeLeg) (string, int64, error) {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO trade_settlements (
 			id, trade_id, side, order_id, user_id, account_id, instrument_id,
@@ -865,16 +1023,17 @@ func (s *PostgresStore) lockAndClaimSettlementTx(ctx context.Context, tx pgx.Tx,
 		uuid.NewString(), leg.TradeID, leg.Side, leg.OrderID, leg.UserID, leg.AccountID, leg.InstrumentID,
 		leg.ExchangeID, leg.Symbol, leg.Currency, leg.ReservationID, leg.Quantity, leg.PriceMinor, leg.NotionalMinor,
 	); err != nil {
-		return false, err
+		return "", 0, err
 	}
 	var status string
+	var realizedPnL int64
 	if err := tx.QueryRow(ctx, `
-		SELECT status FROM trade_settlements WHERE trade_id = $1 AND side = $2 FOR UPDATE`,
+		SELECT status, realized_pnl_minor FROM trade_settlements WHERE trade_id = $1 AND side = $2 FOR UPDATE`,
 		leg.TradeID, leg.Side,
-	).Scan(&status); err != nil {
-		return false, err
+	).Scan(&status, &realizedPnL); err != nil {
+		return "", 0, err
 	}
-	return status == "SETTLED", nil
+	return status, realizedPnL, nil
 }
 
 func loadPositionTx(ctx context.Context, tx pgx.Tx, acctID, instID string) (domain.Position, error) {

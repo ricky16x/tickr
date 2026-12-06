@@ -23,8 +23,8 @@ import (
 	marketv1 "tickr/shared/gen/go/market/v1"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
 	orderv1 "tickr/shared/gen/go/order/v1"
+	portfoliov1 "tickr/shared/gen/go/portfolio/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 )
 
 const serviceName = "order-service"
@@ -100,32 +100,46 @@ func run() int {
 	marketDataGRPC := envOrDefault("MARKET_DATA_GRPC_ADDR", "localhost:9083")
 	ledgerGRPC := envOrDefault("LEDGER_GRPC_ADDR", "localhost:9086")
 	matchingGRPC := envOrDefault("MATCHING_GRPC_ADDR", "localhost:9088")
+	portfolioGRPC := envOrDefault("PORTFOLIO_GRPC_ADDR", "localhost:9089")
 
-	mdConn, err := grpc.NewClient(marketDataGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	grpcClientOpts, err := pkgauth.InternalClientOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC client auth", "error", err)
+		return 1
+	}
+	mdConn, err := grpc.NewClient(marketDataGRPC, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed to configure market-data-api client", "error", err)
 		return 1
 	}
 	defer func() { _ = mdConn.Close() }()
 
-	ledgerConn, err := grpc.NewClient(ledgerGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ledgerConn, err := grpc.NewClient(ledgerGRPC, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed to configure ledger-service client", "error", err)
 		return 1
 	}
 	defer func() { _ = ledgerConn.Close() }()
 
-	matchConn, err := grpc.NewClient(matchingGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	matchConn, err := grpc.NewClient(matchingGRPC, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed to configure matching-engine client", "error", err)
 		return 1
 	}
 	defer func() { _ = matchConn.Close() }()
 
+	portfolioConn, err := grpc.NewClient(portfolioGRPC, grpcClientOpts...)
+	if err != nil {
+		log.Error("failed to configure portfolio-service client", "error", err)
+		return 1
+	}
+	defer func() { _ = portfolioConn.Close() }()
+
 	st := store.NewPostgresOrderStore(pool)
 	mdClient := marketv1.NewMarketDataServiceClient(mdConn)
 	ledgerClient := ledgerv1.NewLedgerServiceClient(ledgerConn)
 	matchingClient := matchingv1.NewMatchingServiceClient(matchConn)
+	secAdapter := &service.GRPCPortfolioSecurities{Client: portfoliov1.NewPortfolioServiceClient(portfolioConn)}
 
 	policy := risk.DefaultPolicy()
 	if os.Getenv("RISK_ALLOW_CLOSED_SESSION") == "true" {
@@ -140,11 +154,14 @@ func run() int {
 		st,
 		&service.GRPCMarketReader{Client: mdClient},
 		&service.GRPCLedgerReader{Client: ledgerClient},
-		st,
+		secAdapter,
 	)
-	coord := service.NewCoordinator(st, riskEngine, ledgerClient, matchingClient, log)
+	coord := service.NewCoordinator(st, riskEngine, ledgerClient, matchingClient, log).WithSecurities(secAdapter)
 
 	var bgWG sync.WaitGroup
+	bgWG.Go(func() {
+		coord.RunReleaseSweeper(rootCtx, 2*time.Second)
+	})
 	if len(cfg.KafkaBrokers) > 0 {
 		var dlqProd *kafka.Producer
 		p, pErr := kafka.NewProducer(kafka.ProducerConfig{
@@ -197,7 +214,12 @@ func run() int {
 		Metrics:     reg,
 	})
 
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC server auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	orderv1.RegisterOrderServiceServer(grpcSrv, server.NewGRPCServer(coord))
 
 	exitCode := 0

@@ -215,3 +215,72 @@ func TestActorPersistenceFailureRollbackAndShutdownDrain(t *testing.T) {
 		t.Fatalf("expected rolled-back empty book seq=0 after persist error, got ok=%v seq=%d depth=%+v", ok, seq, depth)
 	}
 }
+
+type mockDupAndAmbiguousPersister struct {
+	err    error
+	stored matching.CommandResult
+	found  bool
+	lErr   error
+}
+
+func (p *mockDupAndAmbiguousPersister) PersistCommandResult(context.Context, matching.Command, matching.CommandResult, *matching.EngineSnapshot) error {
+	return p.err
+}
+
+func (p *mockDupAndAmbiguousPersister) LookupCommandResult(context.Context, string) (matching.CommandResult, bool, error) {
+	return p.stored, p.found, p.lErr
+}
+
+func TestActorDuplicateConflictRevertsGhostAndAmbiguousKeepsState(t *testing.T) {
+	stored := matching.CommandResult{
+		CommandID:      "cmd-dup",
+		CommandType:    matching.CmdSubmit,
+		SequenceNumber: 7,
+		Accepted:       true,
+		OrderStatus:    matching.StatusOpen,
+	}
+	dupP := &mockDupAndAmbiguousPersister{
+		err: &actors.DuplicateCommandError{StoredResult: stored},
+	}
+	mgr := actors.NewManager(context.Background(), actors.Config{QueueSize: 4, Persister: dupP})
+	defer mgr.Close()
+
+	res, err := mgr.Dispatch(context.Background(), matching.Command{
+		CommandID: "cmd-dup", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:TCS", OrderID: "ord-ghost",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 350000,
+	})
+	if err != nil || !res.Duplicate || res.SequenceNumber != 7 {
+		t.Fatalf("expected stored duplicate result seq=7, got res=%+v err=%v", res, err)
+	}
+	depth, seq, ok := mgr.Depth(context.Background(), "NSE-SIM:TCS", 5)
+	if !ok || seq != 0 || len(depth.Bids) != 0 {
+		t.Fatalf("expected ghost order reverted from book after duplicate conflict, got seq=%d depth=%+v", seq, depth)
+	}
+
+	// Ambiguous timeout where DB commit actually succeeded must NOT roll back in-memory book.
+	ambP := &mockDupAndAmbiguousPersister{
+		err: context.DeadlineExceeded,
+		stored: matching.CommandResult{
+			CommandID:      "cmd-amb",
+			CommandType:    matching.CmdSubmit,
+			SequenceNumber: 1,
+			Accepted:       true,
+			OrderStatus:    matching.StatusOpen,
+		},
+		found: true,
+	}
+	mgr2 := actors.NewManager(context.Background(), actors.Config{QueueSize: 4, Persister: ambP})
+	defer mgr2.Close()
+
+	res2, err2 := mgr2.Dispatch(context.Background(), matching.Command{
+		CommandID: "cmd-amb", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:INFY", OrderID: "ord-live",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 3, PriceMinor: 185000,
+	})
+	if err2 != nil || res2.OrderStatus != matching.StatusOpen {
+		t.Fatalf("expected committed lookup result on ambiguous timeout, got res=%+v err=%v", res2, err2)
+	}
+	depth2, seq2, ok2 := mgr2.Depth(context.Background(), "NSE-SIM:INFY", 5)
+	if !ok2 || seq2 != 1 || len(depth2.Bids) != 1 {
+		t.Fatalf("expected committed order retained in book, got seq=%d depth=%+v", seq2, depth2)
+	}
+}

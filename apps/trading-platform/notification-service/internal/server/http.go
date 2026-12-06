@@ -23,25 +23,22 @@ func NewHTTPHandler(proc *service.Processor, tokens *pkgauth.TokenManager, probe
 		mux.Handle("GET /metrics", reg.Handler())
 	}
 	mux.HandleFunc("GET /api/v1/notifications", func(w http.ResponseWriter, r *http.Request) {
-		userID := strings.TrimSpace(r.Header.Get("X-Verified-User-ID"))
-		if userID == "" {
-			tok, ok := pkgauth.ExtractBearerToken(r.Header.Get("Authorization"))
-			if !ok || tokens == nil {
-				writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
-				return
-			}
-			claims, err := tokens.VerifyAccessToken(tok)
-			if err != nil {
-				writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
-				return
-			}
-			userID = claims.UserID
+		tok, ok := pkgauth.ExtractBearerToken(r.Header.Get("Authorization"))
+		if !ok || tokens == nil {
+			writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+			return
 		}
+		claims, err := tokens.VerifyAccessToken(tok)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid or expired token")
+			return
+		}
+		userID := claims.UserID
 		channel := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("channel")))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		items, err := proc.ListNotifications(r.Context(), userID, channel, limit)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+			writeErr(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

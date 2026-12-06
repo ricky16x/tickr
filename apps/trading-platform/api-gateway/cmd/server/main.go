@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 
 	"tickr/apps/trading-platform/api-gateway/internal/server"
@@ -19,7 +20,6 @@ import (
 	marketv1 "tickr/shared/gen/go/market/v1"
 	matchingv1 "tickr/shared/gen/go/matching/v1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"encoding/json"
 )
 
@@ -79,28 +79,41 @@ func run() int {
 	ledgerGRPC := envOrDefault("LEDGER_GRPC_ADDR", "localhost:9086")
 	matchingGRPC := envOrDefault("MATCHING_GRPC_ADDR", "localhost:9088")
 
-	mdConn, err := grpc.NewClient(marketDataGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	grpcClientOpts, err := pkgauth.InternalClientOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed configuring internal gRPC client auth", "error", err)
+		return 1
+	}
+	mdConn, err := grpc.NewClient(marketDataGRPC, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed creating market-data-api grpc client", "error", err)
 		return 1
 	}
 	defer func() { _ = mdConn.Close() }()
 
-	ledgerConn, err := grpc.NewClient(ledgerGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ledgerConn, err := grpc.NewClient(ledgerGRPC, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed creating ledger-service grpc client", "error", err)
 		return 1
 	}
 	defer func() { _ = ledgerConn.Close() }()
 
-	matchingConn, err := grpc.NewClient(matchingGRPC, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	matchingConn, err := grpc.NewClient(matchingGRPC, grpcClientOpts...)
 	if err != nil {
 		log.Error("failed creating matching-engine grpc client", "error", err)
 		return 1
 	}
 	defer func() { _ = matchingConn.Close() }()
 
-	hub := ws.NewHub(ws.HubConfig{}, log)
+	var allowedOrigins []string
+	if v := strings.TrimSpace(os.Getenv("WS_ALLOWED_ORIGINS")); v != "" {
+		for _, orig := range strings.Split(v, ",") {
+			if s := strings.TrimSpace(orig); s != "" {
+				allowedOrigins = append(allowedOrigins, s)
+			}
+		}
+	}
+	hub := ws.NewHub(ws.HubConfig{AllowedOrigins: allowedOrigins}, log)
 	defer hub.CloseAll()
 
 	var relayWG sync.WaitGroup

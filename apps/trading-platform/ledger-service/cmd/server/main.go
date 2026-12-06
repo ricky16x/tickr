@@ -16,6 +16,7 @@ import (
 	"tickr/pkg/metrics"
 	"tickr/pkg/tracing"
 	ledgerv1 "tickr/shared/gen/go/ledger/v1"
+	pkgauth "tickr/pkg/auth"
 	"google.golang.org/grpc"
 )
 
@@ -85,6 +86,9 @@ func run() int {
 
 	st := store.NewPostgresLedgerStore(pool)
 	var bgWG sync.WaitGroup
+	bgWG.Go(func() {
+		st.RunExpirySweeper(rootCtx, 10*time.Second, log)
+	})
 	if len(cfg.KafkaBrokers) > 0 {
 		p, pErr := kafka.NewProducer(kafka.ProducerConfig{
 			Brokers:  cfg.KafkaBrokers,
@@ -100,7 +104,12 @@ func run() int {
 		}
 	}
 
-	grpcSrv := grpc.NewServer()
+	grpcSrvOpts, err := pkgauth.InternalServerOptions(cfg.Environment)
+	if err != nil {
+		log.Error("failed to configure internal gRPC auth", "error", err)
+		return 1
+	}
+	grpcSrv := grpc.NewServer(grpcSrvOpts...)
 	ledgerv1.RegisterLedgerServiceServer(grpcSrv, server.NewGRPCServer(st))
 
 	exitCode := 0

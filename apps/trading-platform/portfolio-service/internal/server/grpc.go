@@ -168,3 +168,29 @@ func (s *GRPCServer) ReconcilePortfolio(ctx context.Context, req *portfoliov1.Re
 		Details:          rep.Details,
 	}, nil
 }
+
+func (s *GRPCServer) GetAvailableShares(ctx context.Context, req *portfoliov1.GetAvailableSharesRequest) (*portfoliov1.GetAvailableSharesResponse, error) {
+	tot, res, err := s.coord.GetAvailableShares(ctx, req.GetAccountId(), req.GetInstrumentId())
+	if err != nil {
+		return nil, apperrors.ToGRPCError(err)
+	}
+	return &portfoliov1.GetAvailableSharesResponse{
+		TotalQuantity:    tot,
+		ReservedQuantity: res,
+	}, nil
+}
+
+func (s *GRPCServer) ReserveSecurities(ctx context.Context, req *portfoliov1.ReserveSecuritiesRequest) (*portfoliov1.ReserveSecuritiesResponse, error) {
+	resID, err := s.coord.ReserveSecurities(ctx, req.GetIdempotencyKey(), req.GetAccountId(), req.GetUserId(), req.GetInstrumentId(), req.GetOrderId(), req.GetQuantity())
+	if err != nil {
+		return nil, apperrors.ToGRPCError(err)
+	}
+	return &portfoliov1.ReserveSecuritiesResponse{ReservationId: resID}, nil
+}
+
+func (s *GRPCServer) ReleaseSecurities(ctx context.Context, req *portfoliov1.ReleaseSecuritiesRequest) (*portfoliov1.ReleaseSecuritiesResponse, error) {
+	if err := s.coord.ReleaseSecurities(ctx, req.GetReservationId(), req.GetQuantity(), req.GetExpire()); err != nil {
+		return nil, apperrors.ToGRPCError(err)
+	}
+	return &portfoliov1.ReleaseSecuritiesResponse{Released: true}, nil
+}

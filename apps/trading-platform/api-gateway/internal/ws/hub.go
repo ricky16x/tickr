@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,7 @@ type HubConfig struct {
 	PongWait                time.Duration
 	WriteWait               time.Duration
 	MaxMessageBytes         int64
+	AllowedOrigins          []string
 }
 
 func (c *HubConfig) withDefaults() HubConfig {
@@ -89,8 +92,45 @@ func NewHub(cfg HubConfig, log *slog.Logger) *Hub {
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
-			CheckOrigin:     func(*http.Request) bool { return true },
+			CheckOrigin:     makeCheckOrigin(cfg.AllowedOrigins),
 		},
+	}
+}
+
+func makeCheckOrigin(allowed []string) func(*http.Request) bool {
+	return func(r *http.Request) bool {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin == "" {
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		for _, entry := range allowed {
+			e := strings.TrimSpace(entry)
+			if e == "*" || strings.EqualFold(origin, e) || strings.EqualFold(u.Host, e) {
+				return true
+			}
+		}
+		if strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+		if len(allowed) == 0 {
+			origHost := strings.ToLower(u.Hostname())
+			reqHost := r.Host
+			if h, _, splitErr := net.SplitHostPort(r.Host); splitErr == nil {
+				reqHost = h
+			}
+			reqHost = strings.ToLower(reqHost)
+			isLocal := func(h string) bool {
+				return h == "localhost" || h == "127.0.0.1" || h == "::1"
+			}
+			if isLocal(origHost) && isLocal(reqHost) {
+				return true
+			}
+		}
+		return false
 	}
 }
 

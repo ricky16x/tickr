@@ -25,6 +25,9 @@ const (
 	PortfolioService_GetPerformance_FullMethodName     = "/tickr.portfolio.v1.PortfolioService/GetPerformance"
 	PortfolioService_TriggerSnapshot_FullMethodName    = "/tickr.portfolio.v1.PortfolioService/TriggerSnapshot"
 	PortfolioService_ReconcilePortfolio_FullMethodName = "/tickr.portfolio.v1.PortfolioService/ReconcilePortfolio"
+	PortfolioService_GetAvailableShares_FullMethodName = "/tickr.portfolio.v1.PortfolioService/GetAvailableShares"
+	PortfolioService_ReserveSecurities_FullMethodName  = "/tickr.portfolio.v1.PortfolioService/ReserveSecurities"
+	PortfolioService_ReleaseSecurities_FullMethodName  = "/tickr.portfolio.v1.PortfolioService/ReleaseSecurities"
 )
 
 // PortfolioServiceClient is the client API for PortfolioService service.
@@ -39,6 +42,9 @@ type PortfolioServiceClient interface {
 	GetPerformance(ctx context.Context, in *GetPerformanceRequest, opts ...grpc.CallOption) (*GetPerformanceResponse, error)
 	TriggerSnapshot(ctx context.Context, in *TriggerSnapshotRequest, opts ...grpc.CallOption) (*TriggerSnapshotResponse, error)
 	ReconcilePortfolio(ctx context.Context, in *ReconcilePortfolioRequest, opts ...grpc.CallOption) (*ReconcilePortfolioResponse, error)
+	GetAvailableShares(ctx context.Context, in *GetAvailableSharesRequest, opts ...grpc.CallOption) (*GetAvailableSharesResponse, error)
+	ReserveSecurities(ctx context.Context, in *ReserveSecuritiesRequest, opts ...grpc.CallOption) (*ReserveSecuritiesResponse, error)
+	ReleaseSecurities(ctx context.Context, in *ReleaseSecuritiesRequest, opts ...grpc.CallOption) (*ReleaseSecuritiesResponse, error)
 }
 
 type portfolioServiceClient struct {
@@ -109,6 +115,36 @@ func (c *portfolioServiceClient) ReconcilePortfolio(ctx context.Context, in *Rec
 	return out, nil
 }
 
+func (c *portfolioServiceClient) GetAvailableShares(ctx context.Context, in *GetAvailableSharesRequest, opts ...grpc.CallOption) (*GetAvailableSharesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAvailableSharesResponse)
+	err := c.cc.Invoke(ctx, PortfolioService_GetAvailableShares_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *portfolioServiceClient) ReserveSecurities(ctx context.Context, in *ReserveSecuritiesRequest, opts ...grpc.CallOption) (*ReserveSecuritiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReserveSecuritiesResponse)
+	err := c.cc.Invoke(ctx, PortfolioService_ReserveSecurities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *portfolioServiceClient) ReleaseSecurities(ctx context.Context, in *ReleaseSecuritiesRequest, opts ...grpc.CallOption) (*ReleaseSecuritiesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReleaseSecuritiesResponse)
+	err := c.cc.Invoke(ctx, PortfolioService_ReleaseSecurities_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PortfolioServiceServer is the server API for PortfolioService service.
 // All implementations must embed UnimplementedPortfolioServiceServer
 // for forward compatibility.
@@ -121,6 +157,9 @@ type PortfolioServiceServer interface {
 	GetPerformance(context.Context, *GetPerformanceRequest) (*GetPerformanceResponse, error)
 	TriggerSnapshot(context.Context, *TriggerSnapshotRequest) (*TriggerSnapshotResponse, error)
 	ReconcilePortfolio(context.Context, *ReconcilePortfolioRequest) (*ReconcilePortfolioResponse, error)
+	GetAvailableShares(context.Context, *GetAvailableSharesRequest) (*GetAvailableSharesResponse, error)
+	ReserveSecurities(context.Context, *ReserveSecuritiesRequest) (*ReserveSecuritiesResponse, error)
+	ReleaseSecurities(context.Context, *ReleaseSecuritiesRequest) (*ReleaseSecuritiesResponse, error)
 	mustEmbedUnimplementedPortfolioServiceServer()
 }
 
@@ -148,6 +187,15 @@ func (UnimplementedPortfolioServiceServer) TriggerSnapshot(context.Context, *Tri
 }
 func (UnimplementedPortfolioServiceServer) ReconcilePortfolio(context.Context, *ReconcilePortfolioRequest) (*ReconcilePortfolioResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReconcilePortfolio not implemented")
+}
+func (UnimplementedPortfolioServiceServer) GetAvailableShares(context.Context, *GetAvailableSharesRequest) (*GetAvailableSharesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAvailableShares not implemented")
+}
+func (UnimplementedPortfolioServiceServer) ReserveSecurities(context.Context, *ReserveSecuritiesRequest) (*ReserveSecuritiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReserveSecurities not implemented")
+}
+func (UnimplementedPortfolioServiceServer) ReleaseSecurities(context.Context, *ReleaseSecuritiesRequest) (*ReleaseSecuritiesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReleaseSecurities not implemented")
 }
 func (UnimplementedPortfolioServiceServer) mustEmbedUnimplementedPortfolioServiceServer() {}
 func (UnimplementedPortfolioServiceServer) testEmbeddedByValue()                          {}
@@ -278,6 +326,60 @@ func _PortfolioService_ReconcilePortfolio_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PortfolioService_GetAvailableShares_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAvailableSharesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PortfolioServiceServer).GetAvailableShares(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PortfolioService_GetAvailableShares_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PortfolioServiceServer).GetAvailableShares(ctx, req.(*GetAvailableSharesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PortfolioService_ReserveSecurities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReserveSecuritiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PortfolioServiceServer).ReserveSecurities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PortfolioService_ReserveSecurities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PortfolioServiceServer).ReserveSecurities(ctx, req.(*ReserveSecuritiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PortfolioService_ReleaseSecurities_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReleaseSecuritiesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PortfolioServiceServer).ReleaseSecurities(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PortfolioService_ReleaseSecurities_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PortfolioServiceServer).ReleaseSecurities(ctx, req.(*ReleaseSecuritiesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PortfolioService_ServiceDesc is the grpc.ServiceDesc for PortfolioService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -308,6 +410,18 @@ var PortfolioService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReconcilePortfolio",
 			Handler:    _PortfolioService_ReconcilePortfolio_Handler,
+		},
+		{
+			MethodName: "GetAvailableShares",
+			Handler:    _PortfolioService_GetAvailableShares_Handler,
+		},
+		{
+			MethodName: "ReserveSecurities",
+			Handler:    _PortfolioService_ReserveSecurities_Handler,
+		},
+		{
+			MethodName: "ReleaseSecurities",
+			Handler:    _PortfolioService_ReleaseSecurities_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

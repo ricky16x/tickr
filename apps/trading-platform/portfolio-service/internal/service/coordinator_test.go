@@ -49,6 +49,27 @@ func (m *memPortfolioStore) LookupSettlement(_ context.Context, tradeID, side st
 	r, ok := m.settlements[tradeID+":"+side]
 	return r, ok, nil
 }
+func (m *memPortfolioStore) GetAvailableShares(_ context.Context, accountID, instrumentID string) (int64, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := m.positions[accountID+":"+instrumentID]
+	return p.TotalQuantity, p.ReservedQuantity, nil
+}
+func (m *memPortfolioStore) ReserveSecurities(_ context.Context, _, accountID, _, instrumentID, _ string, qty int64) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pk := accountID + ":" + instrumentID
+	p := m.positions[pk]
+	if p.TotalQuantity-p.ReservedQuantity < qty {
+		return "", errors.New("insufficient unreserved shares")
+	}
+	p.ReservedQuantity += qty
+	m.positions[pk] = p
+	return "sec-res-" + accountID, nil
+}
+func (m *memPortfolioStore) ReleaseSecurities(_ context.Context, _ string, _ int64, _ bool) error {
+	return nil
+}
 func (m *memPortfolioStore) IsEventProcessed(_ context.Context, _, _ string) (bool, error) {
 	return false, nil
 }
@@ -76,12 +97,40 @@ func (m *memPortfolioStore) FinalizeBuySettlement(_ context.Context, leg store.T
 	m.settlements[k] = store.SettlementStatusRow{TradeID: leg.TradeID, Side: "BUY", Status: "SETTLED", LedgerSettlementID: lsID, LedgerTransactionID: ltID, SettledAt: &now}
 	return next, nil
 }
+func (m *memPortfolioStore) PrepareSellSettlement(_ context.Context, leg store.TradeLeg) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := leg.TradeID + ":SELL"
+	if cur, ok := m.settlements[k]; ok {
+		if cur.Status == "SETTLED" {
+			return true, nil
+		}
+		if cur.Status == "POSITION_DEBITED" {
+			return false, nil
+		}
+	}
+	pk := leg.AccountID + ":" + leg.InstrumentID
+	pos := m.positions[pk]
+	next, delta, err := domain.ApplySellFill(pos, leg.Quantity, leg.PriceMinor)
+	if err != nil {
+		return false, err
+	}
+	m.positions[pk] = next
+	m.settlements[k] = store.SettlementStatusRow{TradeID: leg.TradeID, Side: "SELL", Status: "POSITION_DEBITED", RealizedPnLMinor: delta}
+	return false, nil
+}
+
 func (m *memPortfolioStore) FinalizeSellSettlement(_ context.Context, leg store.TradeLeg, lsID, ltID string) (domain.Position, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := leg.TradeID + ":SELL"
 	pk := leg.AccountID + ":" + leg.InstrumentID
 	pos := m.positions[pk]
+	if cur, ok := m.settlements[k]; ok && cur.Status == "POSITION_DEBITED" {
+		now := time.Now().UTC()
+		m.settlements[k] = store.SettlementStatusRow{TradeID: leg.TradeID, Side: "SELL", Status: "SETTLED", LedgerSettlementID: lsID, LedgerTransactionID: ltID, RealizedPnLMinor: cur.RealizedPnLMinor, SettledAt: &now}
+		return pos, cur.RealizedPnLMinor, nil
+	}
 	next, delta, err := domain.ApplySellFill(pos, leg.Quantity, leg.PriceMinor)
 	if err != nil {
 		return domain.Position{}, 0, err
@@ -95,7 +144,13 @@ func (m *memPortfolioStore) MarkSettlementFailed(_ context.Context, leg store.Tr
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.failedCalls++
-	m.settlements[leg.TradeID+":"+leg.Side] = store.SettlementStatusRow{TradeID: leg.TradeID, Side: leg.Side, Status: "FAILED", LastError: cause.Error()}
+	k := leg.TradeID + ":" + leg.Side
+	if cur, ok := m.settlements[k]; ok && (cur.Status == "SETTLED" || cur.Status == "POSITION_DEBITED") {
+		cur.LastError = cause.Error()
+		m.settlements[k] = cur
+		return nil
+	}
+	m.settlements[k] = store.SettlementStatusRow{TradeID: leg.TradeID, Side: leg.Side, Status: "FAILED", LastError: cause.Error()}
 	return nil
 }
 func (m *memPortfolioStore) LookupOrderState(_ context.Context, orderID string) (store.OrderState, error) {
@@ -292,6 +347,15 @@ func TestSettlementIdempotencyFailureRetrySurplusReleaseAndHTTPAuth(t *testing.T
 		t.Fatalf("expected 401 unauthenticated, got %d", unauthRec.Code)
 	}
 
+	// Spoofed X-Verified-User-ID without Bearer JWT must be rejected.
+	spoofReq := httptest.NewRequest(http.MethodGet, "/api/v1/portfolio/summary", nil)
+	spoofReq.Header.Set("X-Verified-User-ID", "user-a")
+	spoofRec := httptest.NewRecorder()
+	h.ServeHTTP(spoofRec, spoofReq)
+	if spoofRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for spoofed X-Verified-User-ID without JWT, got %d", spoofRec.Code)
+	}
+
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/portfolio/summary", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()
@@ -311,5 +375,45 @@ func TestSettlementIdempotencyFailureRetrySurplusReleaseAndHTTPAuth(t *testing.T
 	}
 	if body.Accounts[0].CashAvailable != "550.00" || body.Accounts[0].HoldingsMarket != "1100.00" || body.Accounts[0].UnrealizedPnL != "150.00" {
 		t.Fatalf("unexpected decimal summary figures: %+v", body.Accounts[0])
+	}
+}
+
+func TestSellSettlementDebitsPositionBeforeCreditingProceeds(t *testing.T) {
+	st := newMemStore()
+	ledger := &fakeLedgerClient{availINR: 100000}
+	coord := service.NewCoordinator(st, ledger, &fakeMarketClient{}, nil, nil, nil)
+
+	// Missing/insufficient position on SELL leg must fail BEFORE CreditTradeProceeds is called.
+	trBad := service.TradePayload{
+		TradeID:         "trd-sell-missing",
+		InstrumentID:    "NSE-SIM:RELIANCE",
+		ExchangeID:      "NSE-SIM",
+		Symbol:          "RELIANCE",
+		Currency:        "INR",
+		PriceMinor:      10000,
+		Quantity:        5,
+		SellOrderID:     "ord-s1",
+		SellerUserID:    "seller-1",
+		SellerAccountID: "acct-seller",
+	}
+	if err := coord.SettleTradeEvent(context.Background(), trBad, "ev-sell-missing"); err == nil {
+		t.Fatal("expected SELL settlement to fail when position is missing")
+	}
+	if ledger.proceedsCalls.Load() != 0 {
+		t.Fatalf("CreditTradeProceeds must NOT run when share debit fails, got %d calls", ledger.proceedsCalls.Load())
+	}
+
+	// Retry once position is funded, verify position debited only once even across retries.
+	st.positions["acct-seller:NSE-SIM:RELIANCE"] = domain.Position{
+		AccountID: "acct-seller", UserID: "seller-1", InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		TotalQuantity: 5, AvgCostMinor: 9000, TotalCostMinor: 45000,
+	}
+	if err := coord.SettleTradeEvent(context.Background(), trBad, "ev-sell-ok"); err != nil {
+		t.Fatalf("expected SELL settlement to succeed: %v", err)
+	}
+	if ledger.proceedsCalls.Load() != 1 || st.positions["acct-seller:NSE-SIM:RELIANCE"].TotalQuantity != 0 {
+		t.Fatalf("unexpected post-sell state: proceeds=%d qty=%d",
+			ledger.proceedsCalls.Load(), st.positions["acct-seller:NSE-SIM:RELIANCE"].TotalQuantity)
 	}
 }

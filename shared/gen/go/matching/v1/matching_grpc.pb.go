@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	MatchingService_EnqueueCommand_FullMethodName      = "/tickr.matching.v1.MatchingService/EnqueueCommand"
+	MatchingService_GetCommandResult_FullMethodName    = "/tickr.matching.v1.MatchingService/GetCommandResult"
 	MatchingService_UpdateSyntheticBook_FullMethodName = "/tickr.matching.v1.MatchingService/UpdateSyntheticBook"
 	MatchingService_EvaluatePriceTick_FullMethodName   = "/tickr.matching.v1.MatchingService/EvaluatePriceTick"
 	MatchingService_GetBookSnapshot_FullMethodName     = "/tickr.matching.v1.MatchingService/GetBookSnapshot"
@@ -32,6 +33,7 @@ const (
 // MatchingService exposes per-instrument deterministic order-matching commands.
 type MatchingServiceClient interface {
 	EnqueueCommand(ctx context.Context, in *EnqueueCommandRequest, opts ...grpc.CallOption) (*EnqueueCommandResponse, error)
+	GetCommandResult(ctx context.Context, in *GetCommandResultRequest, opts ...grpc.CallOption) (*EnqueueCommandResponse, error)
 	UpdateSyntheticBook(ctx context.Context, in *UpdateSyntheticBookRequest, opts ...grpc.CallOption) (*UpdateSyntheticBookResponse, error)
 	EvaluatePriceTick(ctx context.Context, in *EvaluatePriceTickRequest, opts ...grpc.CallOption) (*EvaluatePriceTickResponse, error)
 	GetBookSnapshot(ctx context.Context, in *GetBookSnapshotRequest, opts ...grpc.CallOption) (*GetBookSnapshotResponse, error)
@@ -49,6 +51,16 @@ func (c *matchingServiceClient) EnqueueCommand(ctx context.Context, in *EnqueueC
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(EnqueueCommandResponse)
 	err := c.cc.Invoke(ctx, MatchingService_EnqueueCommand_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *matchingServiceClient) GetCommandResult(ctx context.Context, in *GetCommandResultRequest, opts ...grpc.CallOption) (*EnqueueCommandResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EnqueueCommandResponse)
+	err := c.cc.Invoke(ctx, MatchingService_GetCommandResult_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +104,7 @@ func (c *matchingServiceClient) GetBookSnapshot(ctx context.Context, in *GetBook
 // MatchingService exposes per-instrument deterministic order-matching commands.
 type MatchingServiceServer interface {
 	EnqueueCommand(context.Context, *EnqueueCommandRequest) (*EnqueueCommandResponse, error)
+	GetCommandResult(context.Context, *GetCommandResultRequest) (*EnqueueCommandResponse, error)
 	UpdateSyntheticBook(context.Context, *UpdateSyntheticBookRequest) (*UpdateSyntheticBookResponse, error)
 	EvaluatePriceTick(context.Context, *EvaluatePriceTickRequest) (*EvaluatePriceTickResponse, error)
 	GetBookSnapshot(context.Context, *GetBookSnapshotRequest) (*GetBookSnapshotResponse, error)
@@ -107,6 +120,9 @@ type UnimplementedMatchingServiceServer struct{}
 
 func (UnimplementedMatchingServiceServer) EnqueueCommand(context.Context, *EnqueueCommandRequest) (*EnqueueCommandResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method EnqueueCommand not implemented")
+}
+func (UnimplementedMatchingServiceServer) GetCommandResult(context.Context, *GetCommandResultRequest) (*EnqueueCommandResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCommandResult not implemented")
 }
 func (UnimplementedMatchingServiceServer) UpdateSyntheticBook(context.Context, *UpdateSyntheticBookRequest) (*UpdateSyntheticBookResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateSyntheticBook not implemented")
@@ -152,6 +168,24 @@ func _MatchingService_EnqueueCommand_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(MatchingServiceServer).EnqueueCommand(ctx, req.(*EnqueueCommandRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _MatchingService_GetCommandResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCommandResultRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MatchingServiceServer).GetCommandResult(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MatchingService_GetCommandResult_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MatchingServiceServer).GetCommandResult(ctx, req.(*GetCommandResultRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -220,6 +254,10 @@ var MatchingService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "EnqueueCommand",
 			Handler:    _MatchingService_EnqueueCommand_Handler,
+		},
+		{
+			MethodName: "GetCommandResult",
+			Handler:    _MatchingService_GetCommandResult_Handler,
 		},
 		{
 			MethodName: "UpdateSyntheticBook",

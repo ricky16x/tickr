@@ -56,10 +56,6 @@ type httpHandler struct {
 
 func (s *httpHandler) requireUser(next func(http.ResponseWriter, *http.Request, string, []string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if uid := strings.TrimSpace(r.Header.Get("X-Verified-User-ID")); uid != "" {
-			next(w, r, uid, []string{"USER"})
-			return
-		}
 		tok, ok := pkgauth.ExtractBearerToken(r.Header.Get("Authorization"))
 		if !ok || s.cfg.Tokens == nil {
 			writeError(w, apperrors.New(apperrors.CodeUnauthorized, "authentication required"))
