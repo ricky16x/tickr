@@ -437,7 +437,7 @@ func TestRecoverPendingSettlementsContinuesAfterError(t *testing.T) {
 		},
 		{
 			TradeID: "trd-good-buy", InstrumentID: "NSE-SIM:TCS", ExchangeID: "NSE-SIM", Symbol: "TCS", Currency: "INR",
-			PriceMinor: 2000, Quantity: 3, BuyOrderID: "ord-b-good", BuyerUserID: "u2", BuyerAccountID: "acct-u2", ExecutedAt: now,
+			PriceMinor: 2000, Quantity: 3, BuyOrderID: "ord-b-good", BuyerUserID: "u2", BuyerAccountID: "acct-u2", BuyReservationID: "res-buy-good", ExecutedAt: now,
 		},
 	}
 

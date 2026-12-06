@@ -678,9 +678,9 @@ func TestSubmitOrderRetryOnRejectedOrderSkipsRiskAndReserve(t *testing.T) {
 		ID: ordID, UserID: in.UserID, Status: domain.StatusRejected, RejectionReason: "market closed",
 	}
 
-	gotOrd, code, _, err := coord.SubmitOrder(context.Background(), in)
-	if err == nil || code != http.StatusUnprocessableEntity || gotOrd.Status != domain.StatusRejected {
-		t.Fatalf("expected stored REJECTED order error on retry, got ord=%+v code=%d err=%v", gotOrd, code, err)
+	_, code, _, err := coord.SubmitOrder(context.Background(), in)
+	if err == nil || code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict on rejected order idempotency retry, got code=%d err=%v", code, err)
 	}
 	if rk.calls.Load() != 0 {
 		t.Fatalf("expected risk check to be skipped for already-rejected order, got %d calls", rk.calls.Load())

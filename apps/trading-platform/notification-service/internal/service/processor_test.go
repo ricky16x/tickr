@@ -235,7 +235,7 @@ func TestQueuedDuplicateSkippedAndDeadLetterTransitionsStatus(t *testing.T) {
 
 	var n domain.Notification
 	_ = json.Unmarshal(pub.jobs[0].env.Payload, &n)
-	if got := st.rows[n.ID].DeliveryStatus; got != domain.StatusDeadLettered {
+	if got := st.rows[n.UserID+":"+n.EventID+":"+n.Channel].DeliveryStatus; got != domain.StatusDeadLettered {
 		t.Fatalf("expected DEAD_LETTERED status after RecordDeadLetter, got %s", got)
 	}
 }
