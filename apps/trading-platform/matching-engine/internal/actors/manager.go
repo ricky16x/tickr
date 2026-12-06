@@ -77,23 +77,25 @@ type dispatchOutcome struct {
 }
 
 type instrumentActor struct {
-	instrumentID string
-	engine       *matching.InstrumentEngine
-	inbox        chan actorRequest
-	depthCh      chan depthRequest
-	snapCh       chan snapRequest
-	stopCh       chan struct{}
+	instrumentID  string
+	engine        *matching.InstrumentEngine
+	inbox         chan actorRequest
+	depthCh       chan depthRequest
+	snapCh        chan snapRequest
+	stopCh        chan struct{}
+	cmdsSinceSnap int64
 }
 
 // Manager routes commands by instrument_id to dedicated sequential actors.
 type Manager struct {
-	cfg      Config
-	mu       sync.RWMutex
-	actors   map[string]*instrumentActor
-	closed   bool
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	cfg       Config
+	mu        sync.RWMutex
+	actors    map[string]*instrumentActor
+	closed    bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	stoppedCh chan struct{}
 }
 
 // NewManager creates an ActorManager ready to dispatch commands across instruments.
@@ -112,10 +114,11 @@ func NewManager(parentCtx context.Context, cfg Config) *Manager {
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &Manager{
-		cfg:    cfg,
-		actors: make(map[string]*instrumentActor),
-		ctx:    ctx,
-		cancel: cancel,
+		cfg:       cfg,
+		actors:    make(map[string]*instrumentActor),
+		ctx:       ctx,
+		cancel:    cancel,
+		stoppedCh: make(chan struct{}),
 	}
 }
 
@@ -241,11 +244,15 @@ func (m *Manager) ExportSnapshots() []matching.EngineSnapshot {
 	m.mu.RUnlock()
 
 	snaps := make([]matching.EngineSnapshot, 0, len(actors))
-	for _, a := range actors {
-		if closed {
+	if closed {
+		// Wait until Close() has joined every actor goroutine before reading engines directly.
+		<-m.stoppedCh
+		for _, a := range actors {
 			snaps = append(snaps, a.engine.ExportSnapshot())
-			continue
 		}
+		return snaps
+	}
+	for _, a := range actors {
 		reply := make(chan matching.EngineSnapshot, 1)
 		select {
 		case a.snapCh <- snapRequest{reply: reply}:
@@ -277,6 +284,7 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 	m.wg.Wait()
+	close(m.stoppedCh)
 }
 
 func (m *Manager) getOrCreateActor(instrumentID, exchangeID, symbol, currency string) (*instrumentActor, error) {
@@ -358,10 +366,13 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 		res = a.engine.ApplyCommand(req.cmd)
 	}
 	if m.cfg.Persister != nil && !res.Duplicate {
+		a.cmdsSinceSnap++
 		var snapPtr *matching.EngineSnapshot
-		if res.SequenceNumber > 0 && res.SequenceNumber%m.cfg.SnapshotInterval == 0 {
+		if (res.SequenceNumber > 0 && res.SequenceNumber%m.cfg.SnapshotInterval == 0) ||
+			(req.cmd.Type == matching.CmdPriceTick && req.cmd.LastPriceMinor > 0 && a.cmdsSinceSnap >= m.cfg.SnapshotInterval) {
 			s := a.engine.ExportSnapshot()
 			snapPtr = &s
+			a.cmdsSinceSnap = 0
 		}
 
 		// Anchor persistence context to manager shutdown ctx (not caller RPC ctx) so a client

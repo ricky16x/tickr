@@ -122,10 +122,12 @@ func (m *memUserStore) RotateRefreshToken(_ context.Context, oldHash, newHash st
 	}
 	if !rt.revokedAt.IsZero() {
 		if rt.revokedReason == "ROTATED" && now.Sub(rt.revokedAt) <= 10*time.Second {
+			rt.revokedReason = "ROTATED_GRACE"
+			m.refresh[oldHash] = rt
 			m.refresh[newHash] = memRefresh{userID: rt.userID, exp: newExp}
 			return m.usersByID[rt.userID].rec, nil
 		}
-		if rt.revokedReason == "ROTATED" {
+		if rt.revokedReason == "ROTATED" || rt.revokedReason == "ROTATED_GRACE" {
 			for k, tok := range m.refresh {
 				if tok.userID == rt.userID && tok.revokedAt.IsZero() {
 					tok.revokedAt = now

@@ -370,6 +370,16 @@ func newUserWindowLimiter(max int, window time.Duration) *userWindowLimiter {
 func (l *userWindowLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.entries) >= 4096 {
+		for k, entry := range l.entries {
+			if now.After(entry.resetAt) {
+				delete(l.entries, k)
+			}
+		}
+		if _, exists := l.entries[key]; !exists && len(l.entries) >= 16384 {
+			return false
+		}
+	}
 	e, ok := l.entries[key]
 	if !ok || now.After(e.resetAt) {
 		e = userWindowEntry{resetAt: now.Add(l.window)}

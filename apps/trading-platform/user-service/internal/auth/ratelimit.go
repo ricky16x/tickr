@@ -41,7 +41,7 @@ func (r *RateLimiter) Allow(ctx context.Context, key string, limit int64, window
 		}
 	}
 
-	const maxWindows = 4096
+	const maxWindows = 16384
 
 	now := time.Now()
 	r.mu.Lock()
@@ -53,19 +53,9 @@ func (r *RateLimiter) Allow(ctx context.Context, key string, limit int64, window
 				delete(r.windows, k)
 			}
 		}
-		// Evict entries with the earliest expiration if active keys still fill the cache.
+		// Never evict active non-expired rate-limit windows; fail closed for unseen keys under flood.
 		if _, exists := r.windows[key]; !exists && len(r.windows) >= maxWindows {
-			var oldestKey string
-			var oldestReset time.Time
-			for k, st := range r.windows {
-				if oldestKey == "" || st.resetAt.Before(oldestReset) {
-					oldestKey = k
-					oldestReset = st.resetAt
-				}
-			}
-			if oldestKey != "" {
-				delete(r.windows, oldestKey)
-			}
+			return false
 		}
 	}
 

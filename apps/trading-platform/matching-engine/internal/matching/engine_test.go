@@ -342,3 +342,70 @@ func TestApplyCommandWithUndoRollbackPreservesBookFIFOAndDedupeCache(t *testing.
 	}
 	assertInvariants(t, eng)
 }
+
+func TestSTPCancelsCrossingRemainderAndRollbackRestoresEvictedDedupeAndExpiredResting(t *testing.T) {
+	now := time.Now().UTC()
+	eng := matching.NewInstrumentEngine("NSE-SIM:RELIANCE", "NSE-SIM", "RELIANCE", "INR")
+
+	// 1. User A rests SELL at 10000, then submits BUY LIMIT at 10500 -> cancelled (aggressor), book stays uncrossed.
+	eng.ApplyCommand(matching.Command{
+		CommandID: "stp-ask", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ask-a", UserID: "user-a", AccountID: "acct-a",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 10000, Now: now,
+	})
+	cross := eng.ApplyCommand(matching.Command{
+		CommandID: "stp-bid", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "bid-a", UserID: "user-a", AccountID: "acct-a",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 10500, Now: now.Add(time.Second),
+	})
+	if cross.OrderStatus != matching.StatusCancelled || cross.FilledQuantity != 0 {
+		t.Fatalf("expected crossing self BUY to cancel without crossing book, got %+v", cross)
+	}
+	assertInvariants(t, eng)
+
+	// 2. Expired resting maker order is expired instead of matched when incoming order arrives.
+	pastExp := now.Add(2 * time.Second)
+	eng.ApplyCommand(matching.Command{
+		CommandID: "exp-ask-cmd", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ask-exp", UserID: "user-b", AccountID: "acct-b",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 3, PriceMinor: 9900,
+		ExpiresAt: &pastExp, Now: now.Add(time.Second),
+	})
+	taker := eng.ApplyCommand(matching.Command{
+		CommandID: "taker-cmd", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "bid-c", UserID: "user-c", AccountID: "acct-c",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 3, PriceMinor: 9900, Now: now.Add(5 * time.Second),
+	})
+	if len(taker.Trades) != 0 || taker.OrderStatus != matching.StatusOpen {
+		t.Fatalf("expected expired ask-exp to be expired rather than traded, got %+v", taker)
+	}
+	if _, stillResting := eng.Book().Lookup("ask-exp"); stillResting {
+		t.Fatal("expected expired resting order ask-exp removed from book")
+	}
+	assertInvariants(t, eng)
+
+	// 3. Rollback after filling 10,000-entry dedupe cache must restore the evicted entry.
+	engDup := matching.NewInstrumentEngine("NSE-SIM:RELIANCE", "NSE-SIM", "RELIANCE", "INR")
+	for i := 0; i < 10000; i++ {
+		engDup.ApplyCommand(matching.Command{
+			CommandID: fmt.Sprintf("fill-%d", i), Type: matching.CmdPriceTick,
+			InstrumentID: "NSE-SIM:RELIANCE", LastPriceMinor: int64(10000 + (i % 100)), Now: now,
+		})
+	}
+	_, undo := engDup.ApplyCommandWithUndo(matching.Command{
+		CommandID: "overflow-cmd", Type: matching.CmdPriceTick,
+		InstrumentID: "NSE-SIM:RELIANCE", LastPriceMinor: 10200, Now: now,
+	})
+	engDup.Rollback(undo)
+
+	replayed := engDup.ApplyCommand(matching.Command{
+		CommandID: "fill-0", Type: matching.CmdPriceTick, InstrumentID: "NSE-SIM:RELIANCE", Now: now,
+	})
+	if !replayed.Duplicate {
+		t.Fatal("expected evicted fill-0 dedupe entry to be restored on Rollback")
+	}
+}

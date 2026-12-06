@@ -307,21 +307,25 @@ func (e *InstrumentEngine) ApplyCommandWithUndo(cmd Command) (CommandResult, *Co
 		u.origStopOrderID = slices.Clone(e.stopOrderIDs)
 	}
 	u.bookUndo = e.book.BeginUndo()
-	prevCmdCount := len(e.processedCmds)
-	var oldestBefore string
-	if len(e.cmdOrder) > 0 {
-		oldestBefore = e.cmdOrder[0]
+	var candidateEvictID string
+	var candidateEvictRes CommandResult
+	if cmd.CommandID != "" && len(e.cmdOrder) >= e.maxCmdCache {
+		if _, dup := e.processedCmds[cmd.CommandID]; !dup {
+			candidateEvictID = e.cmdOrder[0]
+			candidateEvictRes = e.processedCmds[candidateEvictID]
+		}
 	}
 
 	res := e.ApplyCommand(cmd)
 	e.book.EndUndo()
 
-	if !res.Duplicate && cmd.CommandID != "" && len(e.processedCmds) >= prevCmdCount {
+	if !res.Duplicate && cmd.CommandID != "" {
 		if _, exists := e.processedCmds[cmd.CommandID]; exists {
 			u.addedCmdID = cmd.CommandID
-			if oldestBefore != "" && oldestBefore != cmd.CommandID {
-				if _, stillPresent := e.processedCmds[oldestBefore]; !stillPresent {
-					u.evictedCmdID = oldestBefore
+			if candidateEvictID != "" {
+				if _, stillPresent := e.processedCmds[candidateEvictID]; !stillPresent {
+					u.evictedCmdID = candidateEvictID
+					u.evictedCmdRes = candidateEvictRes
 				}
 			}
 		}
@@ -352,6 +356,10 @@ func (e *InstrumentEngine) Rollback(u *CommandUndo) {
 		if n := len(e.cmdOrder); n > 0 && e.cmdOrder[n-1] == u.addedCmdID {
 			e.cmdOrder = e.cmdOrder[:n-1]
 		}
+	}
+	if u.evictedCmdID != "" && len(e.cmdOrder) < e.maxCmdCache {
+		e.processedCmds[u.evictedCmdID] = u.evictedCmdRes
+		e.cmdOrder = append([]string{u.evictedCmdID}, e.cmdOrder...)
 	}
 }
 
@@ -521,15 +529,7 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 	e.matchIncomingOrder(ord, res, cmdID, now)
 
 	if ord.RemainingQuantity == 0 {
-		res.OrderStatus = StatusFilled
-		res.FilledQuantity = ord.FilledQuantity
-		res.RemainingQuantity = 0
-		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
-		res.CumulativeNotionalMinor = ord.CumulativeNotional
-		upd := orderUpdateFromOrder(ord, StatusFilled, "")
-		res.OrderUpdates = append(res.OrderUpdates, upd)
-		e.appendEvent(res, cmdID, ord.OrderID, EventOrderFilled, upd, now)
-		return *res
+		return e.finalizeOrderResult(res, ord, StatusFilled, EventOrderFilled, cmdID, "", now)
 	}
 
 	// MARKET orders never rest as limit orders; IOC orders cancel unfilled remainder.
@@ -538,15 +538,12 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 		if ord.TimeInForce == orderbook.TIFIOC && ord.OrderType != orderbook.OrderTypeMarket {
 			reason = "ioc unfilled remainder cancelled"
 		}
-		res.OrderStatus = StatusCancelled
-		res.FilledQuantity = ord.FilledQuantity
-		res.RemainingQuantity = ord.RemainingQuantity
-		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
-		res.CumulativeNotionalMinor = ord.CumulativeNotional
-		upd := orderUpdateFromOrder(ord, StatusCancelled, reason)
-		res.OrderUpdates = append(res.OrderUpdates, upd)
-		e.appendEvent(res, cmdID, ord.OrderID, EventOrderCancelled, upd, now)
-		return *res
+		return e.finalizeOrderResult(res, ord, StatusCancelled, EventOrderCancelled, cmdID, reason, now)
+	}
+
+	// Self-trade prevention: cancel aggressor remainder if resting it would cross our own opposite-side order.
+	if e.book.WouldSelfCross(ord.Side, ord.PriceMinor, ord.UserID, ord.AccountID) {
+		return e.finalizeOrderResult(res, ord, StatusCancelled, EventOrderCancelled, cmdID, "self-trade prevention: would cross own resting order", now)
 	}
 
 	// Resting LIMIT order enters book FIFO queue.
@@ -566,12 +563,16 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 		status = StatusPartiallyFilled
 		evType = EventOrderPartiallyFilled
 	}
+	return e.finalizeOrderResult(res, ord, status, evType, cmdID, "", now)
+}
+
+func (e *InstrumentEngine) finalizeOrderResult(res *CommandResult, ord *orderbook.RestingOrder, status, evType, cmdID, reason string, now time.Time) CommandResult {
 	res.OrderStatus = status
 	res.FilledQuantity = ord.FilledQuantity
 	res.RemainingQuantity = ord.RemainingQuantity
 	res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
 	res.CumulativeNotionalMinor = ord.CumulativeNotional
-	upd := orderUpdateFromOrder(ord, status, "")
+	upd := orderUpdateFromOrder(ord, status, reason)
 	res.OrderUpdates = append(res.OrderUpdates, upd)
 	e.appendEvent(res, cmdID, ord.OrderID, evType, upd, now)
 	return *res
@@ -592,6 +593,15 @@ func (e *InstrumentEngine) matchIncomingOrder(ord *orderbook.RestingOrder, res *
 			}
 		} else if ord.Side == orderbook.SideBuy && (ord.OrderType == orderbook.OrderTypeMarket || ord.OrderType == orderbook.OrderTypeStopMarket) && ord.MaxPriceMinor > 0 && src.PriceMinor > ord.MaxPriceMinor {
 			return
+		}
+		// Never match against a resting order whose expiration time has already passed.
+		if !src.IsSynthetic && src.RestingOrder != nil && src.RestingOrder.ExpiresAt != nil && !src.RestingOrder.ExpiresAt.IsZero() && !src.RestingOrder.ExpiresAt.After(now) {
+			if expiredOrd, removed := e.book.Cancel(src.RestingOrder.OrderID); removed {
+				upd := orderUpdateFromOrder(expiredOrd, StatusExpired, "time-in-force expired")
+				res.OrderUpdates = append(res.OrderUpdates, upd)
+				e.appendEvent(res, cmdID, expiredOrd.OrderID, EventOrderExpired, upd, now)
+			}
+			continue
 		}
 
 		fillQty := min(ord.RemainingQuantity, src.AvailableQty)
@@ -648,25 +658,11 @@ func (e *InstrumentEngine) handleCancel(cmd Command, now time.Time) CommandResul
 	}
 
 	if ord, ok := e.book.Cancel(cmd.OrderID); ok {
-		res.OrderStatus = StatusCancelled
-		res.FilledQuantity = ord.FilledQuantity
-		res.RemainingQuantity = ord.RemainingQuantity
-		res.AvgFillPriceMinor = avgPrice(ord.CumulativeNotional, ord.FilledQuantity)
-		res.CumulativeNotionalMinor = ord.CumulativeNotional
-		upd := orderUpdateFromOrder(ord, StatusCancelled, "cancelled by user")
-		res.OrderUpdates = append(res.OrderUpdates, upd)
-		e.appendEvent(&res, cmd.CommandID, ord.OrderID, EventOrderCancelled, upd, now)
-		return res
+		return e.finalizeOrderResult(&res, ord, StatusCancelled, EventOrderCancelled, cmd.CommandID, "cancelled by user", now)
 	}
 
 	if stopOrd, ok := e.removeStopOrder(cmd.OrderID); ok {
-		res.OrderStatus = StatusCancelled
-		res.FilledQuantity = stopOrd.FilledQuantity
-		res.RemainingQuantity = stopOrd.RemainingQuantity
-		upd := orderUpdateFromOrder(stopOrd, StatusCancelled, "cancelled pending stop order")
-		res.OrderUpdates = append(res.OrderUpdates, upd)
-		e.appendEvent(&res, cmd.CommandID, stopOrd.OrderID, EventOrderCancelled, upd, now)
-		return res
+		return e.finalizeOrderResult(&res, stopOrd, StatusCancelled, EventOrderCancelled, cmd.CommandID, "cancelled pending stop order", now)
 	}
 
 	return e.rejectAtSeq(cmd, seq, now, fmt.Sprintf("order %s not open or already terminal", cmd.OrderID))

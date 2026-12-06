@@ -304,8 +304,11 @@ func (s *PostgresOrderStore) ApplyMatchingOutcome(
 			return apperrors.New(apperrors.CodeConflict, "quantity conservation invariant violated")
 		}
 
-		cumNotional := cur.CumulativeNotionalMinor + addNotionalMinor
-		if addNotionalMinor == 0 && filledQty > 0 && avgFillPriceMinor > 0 && cur.CumulativeNotionalMinor == 0 {
+		cumNotional := cur.CumulativeNotionalMinor
+		if filledQty > cur.FilledQuantity {
+			cumNotional += addNotionalMinor
+		}
+		if cumNotional == 0 && filledQty > 0 && avgFillPriceMinor > 0 {
 			cumNotional = filledQty * avgFillPriceMinor
 		}
 		computedAvg := avgFillPriceMinor

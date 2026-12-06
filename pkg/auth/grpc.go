@@ -27,16 +27,16 @@ const (
 )
 
 // InternalGRPCTokenFromEnv returns the configured INTERNAL_GRPC_TOKEN, failing closed for any
-// environment outside the explicit development/local/test allowlist.
+// environment outside the explicit development/local/test allowlist (including empty env).
 func InternalGRPCTokenFromEnv(environment string) (string, error) {
 	tok := strings.TrimSpace(os.Getenv("INTERNAL_GRPC_TOKEN"))
 	env := strings.ToLower(strings.TrimSpace(environment))
 	if tok == "" {
 		switch env {
-		case "", "development", "dev", "local", "test":
+		case "development", "dev", "local", "test":
 			return devFallbackInternalToken, nil
 		default:
-			return "", fmt.Errorf("INTERNAL_GRPC_TOKEN must be set in %s environment", environment)
+			return "", fmt.Errorf("INTERNAL_GRPC_TOKEN must be set when TICKR_ENV is %q", environment)
 		}
 	}
 	if len(tok) < 16 {
@@ -47,7 +47,7 @@ func InternalGRPCTokenFromEnv(environment string) (string, error) {
 
 func validateInternalToken(ctx context.Context, expected []byte) error {
 	if len(expected) == 0 {
-		return nil
+		return status.Error(codes.Unauthenticated, "internal service token verifier unconfigured")
 	}
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {

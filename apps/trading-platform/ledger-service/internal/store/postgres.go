@@ -362,11 +362,17 @@ func (s *PostgresLedgerStore) ReleaseFunds(
 		if res.Status != "ACTIVE" && res.Status != "PARTIALLY_SETTLED" {
 			return apperrors.New(apperrors.CodeConflict, fmt.Sprintf("cannot release reservation in status %s", res.Status))
 		}
+		if expire && correlationID == "ledger-expiry-sweeper" && (res.Status != "ACTIVE" || res.SettledAmountMinor > 0) {
+			return apperrors.New(apperrors.CodeConflict, "reservation is already settling or active with fills; skipping expiry sweep")
+		}
 		if releaseMinor == 0 {
 			releaseMinor = res.RemainingAmountMinor
 		}
-		if releaseMinor <= 0 || releaseMinor > res.RemainingAmountMinor {
-			return apperrors.New(apperrors.CodeInvalidArgument, "release amount exceeds remaining reserved funds")
+		if releaseMinor <= 0 {
+			return apperrors.New(apperrors.CodeInvalidArgument, "release amount must be positive")
+		}
+		if releaseMinor > res.RemainingAmountMinor {
+			return apperrors.New(apperrors.CodeConflict, "release amount exceeds remaining reserved funds")
 		}
 
 		newRemaining := res.RemainingAmountMinor - releaseMinor
@@ -1282,38 +1288,38 @@ func validateReservationReplay(existing ReservationRecord, tradingAccountID, own
 		existing.OriginalAmountMinor != amount.MinorUnits {
 		return apperrors.New(apperrors.CodeConflict, "idempotency_key reused with different fund reservation parameters")
 	}
+	if existing.Status != "ACTIVE" {
+		return apperrors.New(apperrors.CodeConflict, fmt.Sprintf("cannot reuse reservation %s in status %s", existing.ID, existing.Status))
+	}
 	return nil
 }
 
-// ExpireDueReservations sweeps ACTIVE unsettled fund reservations past expires_at and returns funds to USER_AVAILABLE.
+// ExpireDueReservations sweeps ACTIVE unsettled fund reservations past expires_at (with a 30s grace window
+// against in-flight matching fills) and returns funds to USER_AVAILABLE.
 func (s *PostgresLedgerStore) ExpireDueReservations(ctx context.Context, batchSize int) (int, error) {
 	if batchSize <= 0 {
 		batchSize = 50
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, remaining_amount_minor
+		SELECT id
 		FROM fund_reservations
 		WHERE status = 'ACTIVE'
 		  AND expires_at IS NOT NULL
-		  AND expires_at <= NOW()
+		  AND expires_at <= NOW() - INTERVAL '30 seconds'
 		  AND settled_amount_minor = 0
 		ORDER BY expires_at ASC
 		LIMIT $1`, batchSize)
 	if err != nil {
 		return 0, err
 	}
-	type dueRow struct {
-		id     string
-		remAmt int64
-	}
-	var candidates []dueRow
+	var candidateIDs []string
 	for rows.Next() {
-		var r dueRow
-		if err := rows.Scan(&r.id, &r.remAmt); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		candidates = append(candidates, r)
+		candidateIDs = append(candidateIDs, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1321,18 +1327,19 @@ func (s *PostgresLedgerStore) ExpireDueReservations(ctx context.Context, batchSi
 	}
 
 	expired := 0
-	for _, c := range candidates {
-		if _, err := s.ReleaseFunds(ctx, "auto-expire:"+c.id, c.id, c.remAmt, true, "ledger-expiry-sweeper"); err != nil {
-			// Concurrent settlement or release may have transitioned the reservation; ignore conflict.
+	var lastErr error
+	for _, id := range candidateIDs {
+		if _, err := s.ReleaseFunds(ctx, "auto-expire:"+id, id, 0, true, "ledger-expiry-sweeper"); err != nil {
 			var appErr *apperrors.AppError
 			if errors.As(err, &appErr) && appErr.Code == apperrors.CodeConflict {
 				continue
 			}
-			return expired, err
+			lastErr = err
+			continue
 		}
 		expired++
 	}
-	return expired, nil
+	return expired, lastErr
 }
 
 // RunExpirySweeper periodically expires overdue fund reservations until ctx is cancelled.

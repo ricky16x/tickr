@@ -12,6 +12,7 @@ x-go-common: &go-common
   networks: [tickr-network]
   environment: &go-env
     TICKR_ENV: ${TICKR_ENV:-development}
+    INTERNAL_GRPC_TOKEN: ${INTERNAL_GRPC_TOKEN:-}
     TICKR_LOG_LEVEL: ${TICKR_LOG_LEVEL:-info}
     TICKR_SHUTDOWN_TIMEOUT: ${TICKR_SHUTDOWN_TIMEOUT:-10s}
     KAFKA_BROKERS: kafka:29092

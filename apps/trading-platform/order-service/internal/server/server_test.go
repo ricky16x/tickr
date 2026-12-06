@@ -121,11 +121,13 @@ func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStat
 	if !domain.CanTransition(ord.Status, newStatus) {
 		return domain.Order{}, apperrors.New(apperrors.CodeConflict, "invalid transition")
 	}
+	if filledQty > ord.FilledQuantity {
+		ord.CumulativeNotionalMinor += addNotional
+	}
 	ord.Status = newStatus
 	ord.FilledQuantity = filledQty
 	ord.RemainingQuantity = remainingQty
 	ord.AvgFillPriceMinor = avgPx
-	ord.CumulativeNotionalMinor += addNotional
 	ord.RejectionReason = reason
 	m.orders[orderID] = ord
 	m.events[orderID] = append(m.events[orderID], domain.OrderEvent{
@@ -405,10 +407,14 @@ func (m *captureMatching) EnqueueCommand(_ context.Context, req *matchingv1.Enqu
 	if m.enqueueErr != nil {
 		return nil, m.enqueueErr
 	}
+	st := domain.StatusOpen
+	if req.GetCommandType() == matchingv1.CommandType_COMMAND_TYPE_CANCEL {
+		st = domain.StatusCancelled
+	}
 	return &matchingv1.EnqueueCommandResponse{
 		CommandId:         req.GetCommandId(),
 		Accepted:          true,
-		OrderStatus:       domain.StatusOpen,
+		OrderStatus:       st,
 		RemainingQuantity: req.GetQuantity(),
 	}, nil
 }
@@ -572,7 +578,7 @@ func TestCoordinatorCancelRevertKafkaDropAndDuplicateRace(t *testing.T) {
 		t.Fatalf("expected status reverted to OPEN after cancel error, got %s err=%v", afterErr.Status, gErr)
 	}
 
-	// Reject cancel (Accepted: false) also reverts PENDING_CANCEL -> OPEN.
+	// Reject cancel (Accepted: false) also reverts PENDING_CANCEL -> OPEN; subsequent retry uses a new CommandId and succeeds.
 	cm.enqueueErr = nil
 	cmReject := &rejectCancelMatching{}
 	coordReject := service.NewCoordinator(st, riskWithCash{cash: 10000}, lg, cmReject, nil)
@@ -582,6 +588,16 @@ func TestCoordinatorCancelRevertKafkaDropAndDuplicateRace(t *testing.T) {
 	afterRej, _, gErr := st.GetOrder(context.Background(), "user-1", ord.ID)
 	if gErr != nil || afterRej.Status != domain.StatusOpen {
 		t.Fatalf("expected status reverted to OPEN after cancel rejection, got %s err=%v", afterRej.Status, gErr)
+	}
+
+	// Retry cancel with a working matching-engine -> uses fresh CommandId != rejected CommandId and succeeds!
+	cm.lastReq = nil
+	cxlOrd, cErr := coord.CancelOrder(context.Background(), "user-1", ord.ID, "corr-retry")
+	if cErr != nil || cxlOrd.Status != domain.StatusCancelled {
+		t.Fatalf("expected retry CancelOrder to succeed, got status=%s err=%v", cxlOrd.Status, cErr)
+	}
+	if cm.lastReq == nil || cm.lastReq.GetCommandId() == cmReject.lastCmdID {
+		t.Fatalf("expected fresh cancel CommandId after rejection, got same %q", cmReject.lastCmdID)
 	}
 
 	// 2. Out-of-order / invalid Kafka transition returns nil instead of failing consumer loop.
@@ -615,9 +631,11 @@ func TestCoordinatorCancelRevertKafkaDropAndDuplicateRace(t *testing.T) {
 
 type rejectCancelMatching struct {
 	captureMatching
+	lastCmdID string
 }
 
 func (r *rejectCancelMatching) EnqueueCommand(_ context.Context, req *matchingv1.EnqueueCommandRequest, _ ...grpc.CallOption) (*matchingv1.EnqueueCommandResponse, error) {
+	r.lastCmdID = req.GetCommandId()
 	return &matchingv1.EnqueueCommandResponse{
 		CommandId:       req.GetCommandId(),
 		Accepted:        false,

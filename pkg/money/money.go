@@ -83,6 +83,9 @@ func ParseDecimal(raw string, currency Currency) (Money, error) {
 	if len(parts) > 2 {
 		return Money{}, ErrInvalidDecimal
 	}
+	if len(parts) == 2 && parts[1] == "" {
+		return Money{}, ErrInvalidDecimal
+	}
 	wholeStr := parts[0]
 	if wholeStr == "" {
 		wholeStr = "0"
@@ -111,8 +114,6 @@ func ParseDecimal(raw string, currency Currency) (Money, error) {
 		}
 		if len(f) == 1 {
 			f += "0"
-		} else if len(f) == 0 {
-			f = "00"
 		}
 		frac, _ = strconv.ParseInt(f, 10, 64)
 	}

@@ -18,6 +18,12 @@ func TestInternalUnaryServerInterceptor(t *testing.T) {
 		return "ok", nil
 	}
 
+	// Empty verifier token must fail closed, never allow unauthenticated calls.
+	emptyVerifier := NewInternalUnaryServerInterceptor("")
+	if _, err := emptyVerifier(context.Background(), nil, &grpc.UnaryServerInfo{}, handler); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expected Unauthenticated when verifier token is empty, got err=%v", err)
+	}
+
 	// Missing metadata -> Unauthenticated
 	_, err := interceptor(context.Background(), nil, &grpc.UnaryServerInfo{}, handler)
 	if status.Code(err) != codes.Unauthenticated || called {
@@ -41,12 +47,12 @@ func TestInternalUnaryServerInterceptor(t *testing.T) {
 
 func TestInternalGRPCTokenFromEnv(t *testing.T) {
 	t.Setenv("INTERNAL_GRPC_TOKEN", "")
-	for _, devEnv := range []string{"", "development", "dev", "local", "test"} {
+	for _, devEnv := range []string{"development", "dev", "local", "test"} {
 		if tok, err := InternalGRPCTokenFromEnv(devEnv); err != nil || tok == "" {
 			t.Fatalf("expected dev fallback token for %q, got %q err=%v", devEnv, tok, err)
 		}
 	}
-	for _, prodEnv := range []string{"production", "prod", "staging", "prd", "custom"} {
+	for _, prodEnv := range []string{"", "production", "prod", "staging", "prd", "custom"} {
 		if _, err := InternalGRPCTokenFromEnv(prodEnv); err == nil {
 			t.Fatalf("expected fail-closed error for %q when INTERNAL_GRPC_TOKEN is unset", prodEnv)
 		}

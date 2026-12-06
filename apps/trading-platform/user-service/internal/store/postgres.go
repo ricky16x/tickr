@@ -228,21 +228,25 @@ func (s *PostgresUserStore) RotateRefreshToken(
 	now := time.Now().UTC()
 
 	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var tokenID string
+		var tokenID, userStatus string
 		var expiresAt time.Time
 		var revokedAt *time.Time
 		var revokedReason string
 		err := tx.QueryRow(ctx, `
-			SELECT id, user_id, expires_at, revoked_at, COALESCE(revoked_reason, '')
-			FROM refresh_tokens
-			WHERE token_hash = $1
-			FOR UPDATE`, oldTokenHash,
-		).Scan(&tokenID, &userID, &expiresAt, &revokedAt, &revokedReason)
+			SELECT rt.id, rt.user_id, rt.expires_at, rt.revoked_at, COALESCE(rt.revoked_reason, ''), u.status
+			FROM refresh_tokens rt
+			JOIN users u ON u.id = rt.user_id
+			WHERE rt.token_hash = $1
+			FOR UPDATE OF rt`, oldTokenHash,
+		).Scan(&tokenID, &userID, &expiresAt, &revokedAt, &revokedReason, &userStatus)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperrors.New(apperrors.CodeUnauthorized, "invalid refresh token")
 		}
 		if err != nil {
 			return err
+		}
+		if userStatus != "ACTIVE" {
+			return apperrors.New(apperrors.CodeForbidden, "account is not active")
 		}
 
 		if !expiresAt.After(now) {
@@ -250,10 +254,14 @@ func (s *PostgresUserStore) RotateRefreshToken(
 		}
 
 		if revokedAt != nil {
-			// Concurrent browser tabs that refresh with the same token within the short
-			// grace window after rotation are issued independent replacement tokens; reuse
-			// outside the window or after explicit logout is rejected (and revokes sessions).
+			// Allow a single concurrent-tab grace replacement within 10s of normal rotation,
+			// flipping revoked_reason to ROTATED_GRACE so replayed tokens cannot mint unbounded tokens.
 			if revokedReason == "ROTATED" && now.Sub(*revokedAt) <= refreshGraceWindow {
+				if _, err := tx.Exec(ctx, `
+					UPDATE refresh_tokens SET revoked_reason = 'ROTATED_GRACE' WHERE id = $1`, tokenID,
+				); err != nil {
+					return err
+				}
 				if _, err := tx.Exec(ctx, `
 					INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, user_agent, ip_address)
 					VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -263,7 +271,7 @@ func (s *PostgresUserStore) RotateRefreshToken(
 				}
 				return nil
 			}
-			if revokedReason == "ROTATED" && now.Sub(*revokedAt) > refreshGraceWindow {
+			if (revokedReason == "ROTATED" || revokedReason == "ROTATED_GRACE") && now.Sub(*revokedAt) > refreshGraceWindow {
 				tokenReuseDetected = true
 			}
 			return apperrors.New(apperrors.CodeUnauthorized, "refresh token already revoked")

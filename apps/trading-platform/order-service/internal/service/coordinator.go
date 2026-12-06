@@ -362,8 +362,7 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 			}
 		}
 
-		if ord.Status == domain.StatusCancelled || ord.Status == domain.StatusExpired || ord.Status == domain.StatusRejected ||
-			(ord.Status == domain.StatusFilled && ord.Side == domain.SideBuy) {
+		if isReleasableTerminal(ord) {
 			c.releaseUnusedAfterTerminal(context.Background(), ord, ord.Status == domain.StatusExpired)
 		}
 	}
@@ -410,7 +409,7 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 	if c.matching != nil {
 		cancelCtx := pkgauth.WithVerifiedUserMetadata(ctx, userID)
 		mResp, mErr := c.matching.EnqueueCommand(cancelCtx, &matchingv1.EnqueueCommandRequest{
-			CommandId:     "match-cancel:" + orderID,
+			CommandId:     "match-cancel:" + orderID + ":" + uuid.NewString(),
 			OrderId:       orderID,
 			ExchangeId:    ord.ExchangeID,
 			Symbol:        ord.Symbol,
@@ -502,8 +501,7 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		return nil // unknown or test order not created by this store
 	}
 	if cur.Status == upd.Status && cur.FilledQuantity == upd.FilledQuantity {
-		if cur.Status == domain.StatusCancelled || cur.Status == domain.StatusExpired || cur.Status == domain.StatusRejected ||
-			(cur.Status == domain.StatusFilled && cur.Side == domain.SideBuy) {
+		if isReleasableTerminal(cur) {
 			c.releaseUnusedAfterTerminal(ctx, cur, cur.Status == domain.StatusExpired)
 		}
 		return nil
@@ -539,11 +537,17 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		c.log.Warn("failed applying matching kafka event", "order_id", upd.OrderID, "status", upd.Status, "error", err)
 		return err
 	}
-	if updated.Status == domain.StatusCancelled || updated.Status == domain.StatusExpired || updated.Status == domain.StatusRejected ||
-		(updated.Status == domain.StatusFilled && updated.Side == domain.SideBuy) {
+	if isReleasableTerminal(updated) {
 		c.releaseUnusedAfterTerminal(ctx, updated, updated.Status == domain.StatusExpired)
 	}
 	return nil
+}
+
+func isReleasableTerminal(ord domain.Order) bool {
+	return ord.Status == domain.StatusCancelled ||
+		ord.Status == domain.StatusExpired ||
+		ord.Status == domain.StatusRejected ||
+		(ord.Status == domain.StatusFilled && ord.Side == domain.SideBuy)
 }
 
 func (c *Coordinator) releaseFullReservation(ctx context.Context, ord domain.Order, expire bool) {

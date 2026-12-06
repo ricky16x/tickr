@@ -55,7 +55,7 @@ func TestMoneyDivAndDecimalParsing(t *testing.T) {
 	if _, err := ParseDecimal("10.123", USD); !errors.Is(err, ErrInvalidDecimal) {
 		t.Fatalf("expected ErrInvalidDecimal for 3 decimals, got %v", err)
 	}
-	for _, bad := range []string{"++5", "+-5.10", "--1", "1e2", "1+2"} {
+	for _, bad := range []string{"++5", "+-5.10", "--1", "1e2", "1+2", ".", "-.", "+.", "10."} {
 		if _, err := ParseDecimal(bad, USD); !errors.Is(err, ErrInvalidDecimal) {
 			t.Fatalf("expected ErrInvalidDecimal for %q, got %v", bad, err)
 		}

@@ -458,6 +458,36 @@ const (
 	SideAskSyn = "SYN_ASK"
 )
 
+func isSelfOrder(o *RestingOrder, userID, accountID string) bool {
+	return (userID != "" && o.UserID == userID) || (accountID != "" && o.AccountID == accountID)
+}
+
+// WouldSelfCross reports whether inserting a resting LIMIT order at limitPrice would cross
+// an opposite-side resting order belonging to the same userID or accountID.
+func (b *Book) WouldSelfCross(incomingSide string, limitPrice int64, userID, accountID string) bool {
+	if limitPrice <= 0 || (userID == "" && accountID == "") {
+		return false
+	}
+	var prices []int64
+	var levels map[int64]*priceLevel
+	if incomingSide == SideBuy {
+		prices, levels = b.askPrices, b.asks
+	} else {
+		prices, levels = b.bidPrices, b.bids
+	}
+	for _, px := range prices {
+		if (incomingSide == SideBuy && px > limitPrice) || (incomingSide == SideSell && px < limitPrice) {
+			break
+		}
+		for e := levels[px].orders.Front(); e != nil; e = e.Next() {
+			if isSelfOrder(e.Value.(*RestingOrder), userID, accountID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // BestOpposing picks the single highest-priority opposing liquidity entry for an incoming BUY or SELL.
 // Price priority governs first; at equal price, real user resting orders take priority over synthetic liquidity.
 func (b *Book) BestOpposing(incomingSide string) (OpposingSource, bool) {
@@ -467,93 +497,44 @@ func (b *Book) BestOpposing(incomingSide string) (OpposingSource, bool) {
 // BestOpposingFor picks the highest-priority opposing liquidity entry while enforcing self-trade prevention
 // by skipping resting user orders belonging to the same userID or accountID.
 func (b *Book) BestOpposingFor(incomingSide, userID, accountID string) (OpposingSource, bool) {
-	isSelf := func(o *RestingOrder) bool {
-		if userID != "" && o.UserID == userID {
-			return true
-		}
-		if accountID != "" && o.AccountID == accountID {
-			return true
-		}
-		return false
-	}
-
 	if incomingSide == SideBuy {
-		var hasUser, hasSyn bool
-		var userOrd *RestingOrder
-		var userPx int64
-		for _, px := range b.askPrices {
-			lvl := b.asks[px]
-			for e := lvl.orders.Front(); e != nil; e = e.Next() {
-				cand := e.Value.(*RestingOrder)
-				if isSelf(cand) {
-					continue
-				}
-				userOrd = cand
-				userPx = cand.PriceMinor
-				hasUser = true
-				break
-			}
-			if hasUser {
-				break
-			}
-		}
-		var synLvl SyntheticLevel
-		if len(b.synAsks) > 0 {
-			synLvl = b.synAsks[0]
-			hasSyn = synLvl.Quantity > 0
-		}
-		if !hasUser && !hasSyn {
-			return OpposingSource{}, false
-		}
-		if hasUser && (!hasSyn || userPx <= synLvl.PriceMinor) {
-			return OpposingSource{
-				PriceMinor:   userPx,
-				AvailableQty: userOrd.RemainingQuantity,
-				IsSynthetic:  false,
-				RestingOrder: userOrd,
-			}, true
-		}
-		return OpposingSource{
-			PriceMinor:    synLvl.PriceMinor,
-			AvailableQty:  synLvl.Quantity,
-			IsSynthetic:   true,
-			SyntheticSlot: 0,
-		}, true
+		return bestOpposingSide(b.askPrices, b.asks, b.synAsks, userID, accountID, func(u, syn int64) bool { return u <= syn })
 	}
+	return bestOpposingSide(b.bidPrices, b.bids, b.synBids, userID, accountID, func(u, syn int64) bool { return u >= syn })
+}
 
-	// Incoming SELL looks at highest BID
-	var hasUser, hasSyn bool
+func bestOpposingSide(
+	prices []int64,
+	levels map[int64]*priceLevel,
+	syn []SyntheticLevel,
+	userID, accountID string,
+	userHasPriority func(userPx, synPx int64) bool,
+) (OpposingSource, bool) {
 	var userOrd *RestingOrder
-	var userPx int64
-	for _, px := range b.bidPrices {
-		lvl := b.bids[px]
-		for e := lvl.orders.Front(); e != nil; e = e.Next() {
+	for _, px := range prices {
+		for e := levels[px].orders.Front(); e != nil; e = e.Next() {
 			cand := e.Value.(*RestingOrder)
-			if isSelf(cand) {
-				continue
+			if !isSelfOrder(cand, userID, accountID) {
+				userOrd = cand
+				break
 			}
-			userOrd = cand
-			userPx = cand.PriceMinor
-			hasUser = true
-			break
 		}
-		if hasUser {
+		if userOrd != nil {
 			break
 		}
 	}
 	var synLvl SyntheticLevel
-	if len(b.synBids) > 0 {
-		synLvl = b.synBids[0]
-		hasSyn = synLvl.Quantity > 0
+	hasSyn := len(syn) > 0 && syn[0].Quantity > 0
+	if hasSyn {
+		synLvl = syn[0]
 	}
-	if !hasUser && !hasSyn {
+	if userOrd == nil && !hasSyn {
 		return OpposingSource{}, false
 	}
-	if hasUser && (!hasSyn || userPx >= synLvl.PriceMinor) {
+	if userOrd != nil && (!hasSyn || userHasPriority(userOrd.PriceMinor, synLvl.PriceMinor)) {
 		return OpposingSource{
-			PriceMinor:   userPx,
+			PriceMinor:   userOrd.PriceMinor,
 			AvailableQty: userOrd.RemainingQuantity,
-			IsSynthetic:  false,
 			RestingOrder: userOrd,
 		}, true
 	}
@@ -714,6 +695,9 @@ func (b *Book) VerifyInvariants() error {
 		if sum != lvl.totalQty {
 			return fmt.Errorf("ask level %d cached sum=%d actual=%d", px, lvl.totalQty, sum)
 		}
+	}
+	if len(b.bidPrices) > 0 && len(b.askPrices) > 0 && b.bidPrices[0] >= b.askPrices[0] {
+		return fmt.Errorf("crossed user book: best_bid=%d >= best_ask=%d", b.bidPrices[0], b.askPrices[0])
 	}
 	if seen != len(b.index) {
 		return fmt.Errorf("index size %d != level order count %d", len(b.index), seen)

@@ -284,3 +284,50 @@ func TestActorDuplicateConflictRevertsGhostAndAmbiguousKeepsState(t *testing.T) 
 		t.Fatalf("expected committed order retained in book, got seq=%d depth=%+v", seq2, depth2)
 	}
 }
+
+type snapSpyPersister struct {
+	mu    sync.Mutex
+	snaps []matching.EngineSnapshot
+}
+
+func (p *snapSpyPersister) PersistCommandResult(_ context.Context, _ matching.Command, _ matching.CommandResult, snapshot *matching.EngineSnapshot) error {
+	if snapshot != nil {
+		p.mu.Lock()
+		p.snaps = append(p.snaps, *snapshot)
+		p.mu.Unlock()
+	}
+	return nil
+}
+
+func TestActorExportSnapshotsShutdownRaceAndIdleTickCheckpoint(t *testing.T) {
+	spy := &snapSpyPersister{}
+	mgr := actors.NewManager(context.Background(), actors.Config{
+		QueueSize:        16,
+		SnapshotInterval: 3,
+		Persister:        spy,
+	})
+	for i := 0; i < 3; i++ {
+		if _, err := mgr.Dispatch(context.Background(), matching.Command{
+			CommandID: fmt.Sprintf("tick-%d", i), Type: matching.CmdPriceTick,
+			InstrumentID: "NSE-SIM:RELIANCE", LastPriceMinor: int64(295000 + i*100),
+		}); err != nil {
+			t.Fatalf("dispatch idle tick %d: %v", i, err)
+		}
+	}
+	spy.mu.Lock()
+	snapCount := len(spy.snaps)
+	var lastPx int64
+	if snapCount > 0 {
+		lastPx = spy.snaps[snapCount-1].LastMarketPrice
+	}
+	spy.mu.Unlock()
+	if snapCount == 0 || lastPx != 295200 {
+		t.Fatalf("expected periodic snapshot capturing lastMarketPrice 295200 after idle ticks, got count=%d lastPx=%d", snapCount, lastPx)
+	}
+
+	// Race-detector test for concurrent Close() + ExportSnapshots().
+	var wg sync.WaitGroup
+	wg.Go(func() { mgr.Close() })
+	wg.Go(func() { _ = mgr.ExportSnapshots() })
+	wg.Wait()
+}
