@@ -1,8 +1,10 @@
 #include "persistence/mongo_client.hpp"
 
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <netdb.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -32,19 +34,38 @@ namespace {
   if (in.empty()) {
     return {};
   }
+  if (in.size() % 4U != 0U || in.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    throw std::runtime_error("base64 decode failed: invalid length");
+  }
+  std::size_t pad = 0;
+  if (in.back() == '=') {
+    pad++;
+    if (in.size() >= 2U && in[in.size() - 2U] == '=') {
+      pad++;
+    }
+  }
+  if (pad > 2U) {
+    throw std::runtime_error("base64 decode failed: invalid padding");
+  }
+  const std::size_t body_len = in.size() - pad;
+  for (std::size_t i = 0; i < body_len; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(in[i]);
+    const bool valid = std::isalnum(ch) != 0 || ch == '+' || ch == '/';
+    if (!valid) {
+      throw std::runtime_error("base64 decode failed: invalid character");
+    }
+  }
+
   std::vector<std::uint8_t> out((in.size() * 3U) / 4U + 4U);
   const int n = EVP_DecodeBlock(out.data(), reinterpret_cast<const unsigned char*>(in.data()), static_cast<int>(in.size()));
   if (n < 0) {
     throw std::runtime_error("base64 decode failed");
   }
-  std::size_t actual = static_cast<std::size_t>(n);
-  if (!in.empty() && in.back() == '=') {
-    actual--;
-    if (in.size() >= 2 && in[in.size() - 2] == '=') {
-      actual--;
-    }
+  const std::size_t actual = static_cast<std::size_t>(n);
+  if (actual < pad) {
+    throw std::runtime_error("base64 decode failed: padding underflow");
   }
-  out.resize(actual);
+  out.resize(actual - pad);
   return out;
 }
 
@@ -519,6 +540,9 @@ std::vector<Json::Value> MongoClient::find_docs(
 void MongoClient::save_strategy(const StrategyDefinitionDoc& d) {
   auto filter = std::make_shared<BsonDocument>();
   filter->add("strategy_id", BsonValue(d.strategy_id));
+  if (!d.owner_id.empty()) {
+    filter->add("owner_id", BsonValue(d.owner_id));
+  }
 
   auto params = std::make_shared<BsonDocument>();
   params->add("strategy_type", BsonValue(d.strategy_type))
@@ -560,6 +584,9 @@ std::vector<Json::Value> MongoClient::list_strategies(const std::string& owner_i
 void MongoClient::save_backtest_run(const tickr::backtesting::BacktestResult& res, const std::string& status) {
   auto filter = std::make_shared<BsonDocument>();
   filter->add("run_id", BsonValue(res.run_id));
+  if (!res.owner_id.empty()) {
+    filter->add("owner_id", BsonValue(res.owner_id));
+  }
 
   auto metrics = std::make_shared<BsonDocument>();
   metrics->add("total_return_pct", BsonValue(res.metrics.total_return_pct))
@@ -650,6 +677,9 @@ std::vector<Json::Value> MongoClient::list_backtest_runs(const std::string& owne
 void MongoClient::save_strategy_comparison(const tickr::backtesting::StrategyComparison& cmp) {
   auto filter = std::make_shared<BsonDocument>();
   filter->add("comparison_id", BsonValue(cmp.comparison_id));
+  if (!cmp.owner_id.empty()) {
+    filter->add("owner_id", BsonValue(cmp.owner_id));
+  }
 
   auto run_ids_arr = std::make_shared<BsonArray>();
   for (const auto& rid : cmp.run_ids) {
@@ -695,6 +725,9 @@ std::vector<Json::Value> MongoClient::list_comparisons(const std::string& owner_
 void MongoClient::save_report(const AnalyticsReportDoc& doc_in) {
   auto filter = std::make_shared<BsonDocument>();
   filter->add("report_id", BsonValue(doc_in.report_id));
+  if (!doc_in.owner_id.empty()) {
+    filter->add("owner_id", BsonValue(doc_in.owner_id));
+  }
 
   auto doc = std::make_shared<BsonDocument>();
   doc->add("report_id", BsonValue(doc_in.report_id))
@@ -720,6 +753,9 @@ std::vector<Json::Value> MongoClient::list_reports(const std::string& owner_id, 
 void MongoClient::save_scenario(const SimulationScenarioDoc& doc_in) {
   auto filter = std::make_shared<BsonDocument>();
   filter->add("scenario_id", BsonValue(doc_in.scenario_id));
+  if (!doc_in.owner_id.empty()) {
+    filter->add("owner_id", BsonValue(doc_in.owner_id));
+  }
 
   auto doc = std::make_shared<BsonDocument>();
   doc->add("scenario_id", BsonValue(doc_in.scenario_id));

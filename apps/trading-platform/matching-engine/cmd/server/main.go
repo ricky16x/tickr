@@ -174,13 +174,14 @@ func run() int {
 		exitCode = 1
 	}
 
-	// Persist final clean snapshots before closing actors.
+	// Stop background consumers and drain actors before exporting shutdown snapshots
+	// so SaveSnapshots' log_ordinal watermark aligns strictly with the exported book state.
+	rootCancel()
+	mgr.Close()
+	bgWG.Wait()
 	snaps := mgr.ExportSnapshots()
 	if err := store.SaveSnapshots(context.Background(), snaps); err != nil {
 		log.Warn("failed saving shutdown snapshots", "error", err)
 	}
-	rootCancel()
-	mgr.Close()
-	bgWG.Wait()
 	return exitCode
 }

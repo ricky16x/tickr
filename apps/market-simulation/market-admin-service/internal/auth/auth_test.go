@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,5 +86,16 @@ func TestAdminAuthMiddleware(t *testing.T) {
 		if i == 10 && badRec.Code != http.StatusTooManyRequests {
 			t.Fatalf("expected 429 rate limit after repeated failed admin auth, got %d", badRec.Code)
 		}
+	}
+}
+
+func TestAdminAuthLimiterBoundedEntries(t *testing.T) {
+	lim := newAdminAuthLimiter(5, time.Minute)
+	now := time.Now().UTC()
+	for i := 0; i < maxLimiterEntries+50; i++ {
+		lim.recordFailure(fmt.Sprintf("ip-%d", i), now.Add(time.Duration(i)*time.Millisecond))
+	}
+	if len(lim.entries) > maxLimiterEntries {
+		t.Fatalf("expected entries capped at %d, got %d", maxLimiterEntries, len(lim.entries))
 	}
 }

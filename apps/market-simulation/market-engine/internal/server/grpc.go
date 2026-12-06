@@ -127,13 +127,17 @@ func (s *ControlGRPCServer) ApplyPriceShock(ctx context.Context, req *marketv1.A
 }
 
 func (s *ControlGRPCServer) ResetSimulation(ctx context.Context, req *marketv1.ResetSimulationRequest) (*marketv1.SimulationStatusResponse, error) {
-	snap := s.engine.Reset(req.GetPrngSeed())
 	if s.store != nil {
-		if err := s.store.ResetHistory(ctx, snap); err != nil {
+		snap, err := s.store.ResetWithEngine(ctx, func() sim.StatusSnapshot {
+			return s.engine.Reset(req.GetPrngSeed())
+		})
+		if err != nil {
 			return nil, apperrors.ToGRPCError(err)
 		}
 		_ = s.store.RecordEvent(ctx, "SIMULATION_RESET", "ALL", "", "admin", snap, snap.LogicalTime)
+		return toProtoStatus(snap), nil
 	}
+	snap := s.engine.Reset(req.GetPrngSeed())
 	return toProtoStatus(snap), nil
 }
 

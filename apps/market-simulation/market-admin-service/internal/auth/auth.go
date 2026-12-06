@@ -68,11 +68,35 @@ func (l *adminAuthLimiter) isBlocked(key string, now time.Time) bool {
 	return e.count >= l.max
 }
 
+const maxLimiterEntries = 10000
+
 func (l *adminAuthLimiter) recordFailure(key string, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.entries[key]
 	if !ok || now.After(e.resetAt) {
+		if !ok && len(l.entries) >= maxLimiterEntries {
+			for k, v := range l.entries {
+				if now.After(v.resetAt) {
+					delete(l.entries, k)
+				}
+			}
+			if len(l.entries) >= maxLimiterEntries {
+				var oldestKey string
+				var oldestTime time.Time
+				first := true
+				for k, v := range l.entries {
+					if first || v.resetAt.Before(oldestTime) {
+						oldestKey = k
+						oldestTime = v.resetAt
+						first = false
+					}
+				}
+				if oldestKey != "" {
+					delete(l.entries, oldestKey)
+				}
+			}
+		}
 		e = authLimitEntry{resetAt: now.Add(l.window)}
 	}
 	e.count++

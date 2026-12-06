@@ -73,3 +73,22 @@ func TestPositionAverageCostPartialFillsAndRealizedUnrealizedPnL(t *testing.T) {
 		t.Fatalf("closed position should have zero market/unrealized values: %+v", closedVal)
 	}
 }
+
+func TestApplySellFillLargeCostBasisNoOverflow(t *testing.T) {
+	pos := Position{
+		AccountID:      "acct-big",
+		UserID:         "user-big",
+		InstrumentID:   "NSE-SIM:RELIANCE",
+		TotalQuantity:  10_000,
+		TotalCostMinor: 5_000_000_000_000_000, // 5e15 * 5000 = 2.5e19 > MaxInt64
+		AvgCostMinor:   500_000_000_000,
+	}
+	next, realized, err := ApplySellFill(pos, 5_000, 600_000_000_000)
+	if err != nil {
+		t.Fatalf("ApplySellFill large cost basis failed: %v", err)
+	}
+	// proceeds = 5000 * 600e9 = 3e15; costRemoved = 5e15 * 5000 / 10000 = 2.5e15 -> realized = +5e14
+	if next.TotalCostMinor != 2_500_000_000_000_000 || realized != 500_000_000_000_000 {
+		t.Fatalf("unexpected big cost basis relief: totalCost=%d realized=%d", next.TotalCostMinor, realized)
+	}
+}

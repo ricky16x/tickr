@@ -196,8 +196,8 @@ func (m *memOrderStore) ListOrders(_ context.Context, f store.ListOrdersFilter) 
 func (m *memOrderStore) EnqueueReleaseTask(_ context.Context, task domain.ReleaseTask) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if cur, ok := m.releases[task.OrderID]; ok {
-		return cur.done, nil
+	if _, ok := m.releases[task.OrderID]; ok {
+		return true, nil
 	}
 	m.releases[task.OrderID] = memReleaseEntry{task: task}
 	return false, nil
@@ -652,4 +652,36 @@ func (r riskWithCash) CheckOrder(_ context.Context, in domain.SubmitInput) (risk
 		ReferencePriceMinor: r.cash / max(1, in.Quantity),
 		RequiredCashMinor:   r.cash,
 	}, nil
+}
+
+type failRisk struct{ calls atomic.Int32 }
+
+func (f *failRisk) CheckOrder(_ context.Context, _ domain.SubmitInput) (risk.Assessment, error) {
+	f.calls.Add(1)
+	return risk.Assessment{}, errors.New("risk should not be called on rejected order retry")
+}
+
+func TestSubmitOrderRetryOnRejectedOrderSkipsRiskAndReserve(t *testing.T) {
+	st := newMemOrderStore()
+	lg := &trackingLedger{}
+	cm := &captureMatching{}
+	rk := &failRisk{}
+	coord := service.NewCoordinator(st, rk, lg, cm, nil)
+
+	in := domain.SubmitInput{
+		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeLimit,
+		TimeInForce: domain.TIFDay, Quantity: 2, LimitPriceMinor: 5000, IdempotencyKey: "k-rej-retry",
+	}
+	ordID := domain.DeterministicOrderID(in.UserID, in.IdempotencyKey)
+	st.orders[ordID] = domain.Order{
+		ID: ordID, UserID: in.UserID, Status: domain.StatusRejected, RejectionReason: "market closed",
+	}
+
+	gotOrd, code, _, err := coord.SubmitOrder(context.Background(), in)
+	if err == nil || code != http.StatusUnprocessableEntity || gotOrd.Status != domain.StatusRejected {
+		t.Fatalf("expected stored REJECTED order error on retry, got ord=%+v code=%d err=%v", gotOrd, code, err)
+	}
+	if rk.calls.Load() != 0 {
+		t.Fatalf("expected risk check to be skipped for already-rejected order, got %d calls", rk.calls.Load())
+	}
 }

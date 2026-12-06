@@ -240,10 +240,32 @@ func (s *PostgresStore) ReserveSecurities(
 // ReleaseSecurities releases unused or cancelled reserved share quantities back to available holdings,
 // acquiring positions FOR UPDATE before security_reservations FOR UPDATE consistently with FinalizeSellSettlement.
 func (s *PostgresStore) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
+	return s.ReleaseSecuritiesWithIdempotency(ctx, "", reservationID, qty, expire)
+}
+
+// ReleaseSecuritiesWithIdempotency releases reserved share quantities idempotently when idempotencyKey is non-empty.
+// The idempotency record is written in processed_events inside the same transaction as the release so partial failures roll back.
+func (s *PostgresStore) ReleaseSecuritiesWithIdempotency(ctx context.Context, idempotencyKey, reservationID string, qty int64, expire bool) error {
 	if strings.TrimSpace(reservationID) == "" {
 		return nil
 	}
+	idempKey := strings.TrimSpace(idempotencyKey)
 	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if idempKey != "" {
+			tag, err := tx.Exec(ctx, `
+				INSERT INTO processed_events (consumer_group, event_id, topic, event_type, aggregate_id)
+				VALUES ('portfolio-sec-release-v1', $1, 'order.release', 'securities.release', $2)
+				ON CONFLICT (consumer_group, event_id) DO NOTHING`,
+				idempKey, reservationID,
+			)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return nil
+			}
+		}
+
 		var acctID, instID, initStatus string
 		err := tx.QueryRow(ctx, `
 			SELECT account_id, instrument_id, status
@@ -410,16 +432,6 @@ func (s *PostgresStore) FinalizeBuySettlement(
 		if err := markSettlementSettledTx(ctx, tx, leg.TradeID, leg.Side, ledgerSettlementID, ledgerTxID, 0); err != nil {
 			return err
 		}
-		if leg.EventID != "" {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO processed_events (consumer_group, event_id, topic, event_type, aggregate_id)
-				VALUES ('portfolio-service-settlement-v1', $1, 'trading.trades.executed', 'matching.trade.executed', $2)
-				ON CONFLICT (consumer_group, event_id) DO NOTHING`,
-				leg.EventID, leg.InstrumentID,
-			); err != nil {
-				return err
-			}
-		}
 
 		if err := s.enqueuePositionAndAuditOutboxTx(ctx, tx, nextPos, leg, ledgerTxID, 0); err != nil {
 			return err
@@ -543,16 +555,6 @@ func (s *PostgresStore) FinalizeSellSettlement(
 
 		if err := markSettlementSettledTx(ctx, tx, leg.TradeID, leg.Side, ledgerSettlementID, ledgerTxID, delta); err != nil {
 			return err
-		}
-		if leg.EventID != "" {
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO processed_events (consumer_group, event_id, topic, event_type, aggregate_id)
-				VALUES ('portfolio-service-settlement-v1', $1, 'trading.trades.executed', 'matching.trade.executed', $2)
-				ON CONFLICT (consumer_group, event_id) DO NOTHING`,
-				leg.EventID, leg.InstrumentID,
-			); err != nil {
-				return err
-			}
 		}
 
 		if err := s.enqueuePositionAndAuditOutboxTx(ctx, tx, nextPos, leg, ledgerTxID, delta); err != nil {
@@ -1117,7 +1119,7 @@ func consumeSecurityReservationTx(ctx context.Context, tx pgx.Tx, resID string, 
 	}
 	consume := min(remQty, qty)
 	newRem := remQty - consume
-	newSettled := settledQty + qty
+	newSettled := settledQty + consume
 	status := "PARTIALLY_SETTLED"
 	if newRem == 0 {
 		status = "SETTLED"

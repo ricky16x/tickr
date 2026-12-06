@@ -587,13 +587,13 @@ func (s *PostgresOrderStore) EnqueueReleaseTask(ctx context.Context, task domain
 	if strings.TrimSpace(task.OrderID) == "" || strings.TrimSpace(task.ReservationID) == "" {
 		return true, nil
 	}
-	_, err := s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO order_release_tasks (
 			order_id, user_id, account_id, side, currency, reservation_id,
 			correlation_id, release_amount_minor, expire, idempotency_key,
 			status, next_attempt_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', NOW())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', NOW() + INTERVAL '5 seconds')
 		ON CONFLICT (order_id) DO NOTHING`,
 		task.OrderID, task.UserID, task.AccountID, task.Side, task.Currency, task.ReservationID,
 		task.CorrelationID, task.ReleaseAmountMinor, task.Expire, task.IdempotencyKey,
@@ -601,11 +601,9 @@ func (s *PostgresOrderStore) EnqueueReleaseTask(ctx context.Context, task domain
 	if err != nil {
 		return false, err
 	}
-	var status string
-	if err := s.pool.QueryRow(ctx, `SELECT status FROM order_release_tasks WHERE order_id = $1`, task.OrderID).Scan(&status); err != nil {
-		return false, err
-	}
-	return status == "DONE", nil
+	// If another caller or concurrent path already queued (or completed) this order's release task,
+	// skip immediate duplicate execution and let the owner or delayed sweeper drive completion.
+	return tag.RowsAffected() == 0, nil
 }
 
 // ClaimPendingReleaseTasks claims due reservation release tasks with SKIP LOCKED.

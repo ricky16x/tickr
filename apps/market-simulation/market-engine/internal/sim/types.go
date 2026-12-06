@@ -128,8 +128,9 @@ type Candle struct {
 	HighMinor    int64     `json:"high_minor"`
 	LowMinor     int64     `json:"low_minor"`
 	CloseMinor   int64     `json:"close_minor"`
-	Volume       int64     `json:"volume"`
-	TickCount    int32     `json:"tick_count"`
+	Volume      int64 `json:"volume"`
+	DeltaVolume int64 `json:"-"`
+	TickCount   int32 `json:"tick_count"`
 }
 
 // SessionChange records a transition in an exchange's trading session state.
@@ -150,6 +151,7 @@ type ScenarioChange struct {
 // TickBatch bundles all artifacts emitted by one simulation clock step.
 type TickBatch struct {
 	TickSequence   int64
+	Generation     uint64 `json:"-"`
 	LogicalTime    time.Time
 	ActiveScenario Scenario
 	Ticks          []Tick

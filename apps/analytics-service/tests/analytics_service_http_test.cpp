@@ -406,3 +406,33 @@ TEST(AnalyticsBenchmarkTest, BacktestAndIndicators10kCandlesPerformance) {
   EXPECT_EQ(bb.size(), kBars);
   EXPECT_LT(ms, 2000);
 }
+
+TEST(AnalyticsServiceSecurityTest, RejectsCrlfPathInjectionAndIntegerNarrowingBypass) {
+  InMemoryRepo repo;
+  FakeMarketData market;
+  tickr::analytics::AnalyticsCoordinator coord(repo, market);
+
+  Json::Value bad_limit(Json::objectValue);
+  bad_limit["symbol"] = "NSE-SIM:TCS";
+  bad_limit["limit"] = static_cast<Json::UInt64>(4294967297ULL); // 2^32 + 1 truncated to 1 before fix
+  EXPECT_THROW((void)coord.compute_indicators(bad_limit), tickr::analytics::AnalyticsValidationError);
+
+  Json::Value float_limit(Json::objectValue);
+  float_limit["symbol"] = "NSE-SIM:TCS";
+  float_limit["limit"] = 3.5;
+  EXPECT_THROW((void)coord.compute_indicators(float_limit), tickr::analytics::AnalyticsValidationError);
+
+  Json::Value crlf_symbol(Json::objectValue);
+  crlf_symbol["symbol"] = "TCS\r\nHost: evil";
+  EXPECT_THROW((void)coord.compute_indicators(crlf_symbol), tickr::analytics::AnalyticsValidationError);
+
+  Json::Value crlf_interval(Json::objectValue);
+  crlf_interval["symbol"] = "NSE-SIM:TCS";
+  crlf_interval["interval"] = "1m HTTP/1.1\r\n";
+  EXPECT_THROW((void)coord.compute_indicators(crlf_interval), tickr::analytics::AnalyticsValidationError);
+
+  tickr::market::HttpMarketDataClient client("http://127.0.0.1:8083");
+  EXPECT_THROW((void)client.fetch_candles("TCS\r\nHost: evil", "1m", 10), std::invalid_argument);
+  EXPECT_THROW((void)client.fetch_candles("../../etc", "1m", 10), std::invalid_argument);
+  EXPECT_THROW((void)client.fetch_candles("TCS", "1m\r\nX: y", 10), std::invalid_argument);
+}

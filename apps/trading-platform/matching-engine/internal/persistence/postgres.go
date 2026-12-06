@@ -47,8 +47,8 @@ func (s *PostgresStore) PersistCommandResult(
 	res matching.CommandResult,
 	snapshot *matching.EngineSnapshot,
 ) error {
-	// Skip writing idle market price ticks that produced no triggers, trades, or expirations.
-	if cmd.Type == matching.CmdPriceTick && len(res.Trades) == 0 && len(res.Events) == 0 && snapshot == nil {
+	// Skip writing idle market price ticks that neither changed lastMarketPrice nor triggered/expired orders.
+	if cmd.Type == matching.CmdPriceTick && !res.PriceUpdated && len(res.Trades) == 0 && len(res.Events) == 0 && snapshot == nil {
 		return nil
 	}
 

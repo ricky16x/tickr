@@ -349,14 +349,20 @@ type ModifyResult struct {
 // Policy: decreasing remaining quantity at an unchanged price preserves FIFO queue priority;
 // changing price or increasing quantity moves the order to the back of the queue with newSeq.
 func (b *Book) Modify(orderID string, newOriginalQty, newPriceMinor, newSeq int64) (ModifyResult, error) {
+	if newPriceMinor < 0 || newOriginalQty < 0 {
+		return ModifyResult{}, fmt.Errorf("modified price and quantity must not be negative")
+	}
+	if newPriceMinor == 0 && newOriginalQty == 0 {
+		return ModifyResult{}, fmt.Errorf("modify requires a positive price or quantity")
+	}
 	ord, ok := b.Lookup(orderID)
 	if !ok {
 		return ModifyResult{}, fmt.Errorf("resting order %s not found", orderID)
 	}
-	if newPriceMinor <= 0 {
+	if newPriceMinor == 0 {
 		newPriceMinor = ord.PriceMinor
 	}
-	if newOriginalQty <= 0 {
+	if newOriginalQty == 0 {
 		newOriginalQty = ord.OriginalQuantity
 	}
 	if newOriginalQty <= ord.FilledQuantity {
@@ -463,8 +469,8 @@ func isSelfOrder(o *RestingOrder, userID, accountID string) bool {
 }
 
 // WouldSelfCross reports whether inserting a resting LIMIT order at limitPrice would cross
-// an opposite-side resting order belonging to the same userID or accountID.
-func (b *Book) WouldSelfCross(incomingSide string, limitPrice int64, userID, accountID string) bool {
+// a live (unexpired) opposite-side resting order belonging to the same userID or accountID.
+func (b *Book) WouldSelfCross(incomingSide string, limitPrice int64, userID, accountID string, now time.Time) bool {
 	if limitPrice <= 0 || (userID == "" && accountID == "") {
 		return false
 	}
@@ -480,7 +486,11 @@ func (b *Book) WouldSelfCross(incomingSide string, limitPrice int64, userID, acc
 			break
 		}
 		for e := levels[px].orders.Front(); e != nil; e = e.Next() {
-			if isSelfOrder(e.Value.(*RestingOrder), userID, accountID) {
+			o := e.Value.(*RestingOrder)
+			if o.ExpiresAt != nil && !o.ExpiresAt.IsZero() && !o.ExpiresAt.After(now) {
+				continue
+			}
+			if isSelfOrder(o, userID, accountID) {
 				return true
 			}
 		}

@@ -4,19 +4,20 @@ import (
 	"hash/fnv"
 	"math"
 	"math/rand/v2"
+	"sync"
 )
 
 const tradingSecondsPerYear = 252.0 * 6.5 * 3600.0
 
 // instrumentState tracks per-instrument deterministic PRNG, price, and volatility regime state.
-// Each instrument state is owned by at most one worker execution at a time per tick step.
 type instrumentState struct {
-	spec             InstrumentSpec
-	rng              *rand.Rand
-	lastPriceMinor   int64
-	regimeVolMult    float64
-	pendingShockBPS  int32
-	shockDecayTicks  int
+	mu              sync.Mutex
+	spec            InstrumentSpec
+	rng             *rand.Rand
+	lastPriceMinor  int64
+	regimeVolMult   float64
+	pendingShockBPS int32
+	shockDecayTicks int
 }
 
 func newInstrumentState(spec InstrumentSpec, masterSeed int64) *instrumentState {
@@ -39,9 +40,50 @@ func newDeterministicRNG(masterSeed int64, instrumentID string) *rand.Rand {
 	return rand.New(rand.NewPCG(uint64(masterSeed), stream))
 }
 
+func (s *instrumentState) addShock(shockBPS int32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pendingShockBPS += shockBPS
+}
+
+func (s *instrumentState) setSpec(spec InstrumentSpec) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.spec = spec
+}
+
+func (s *instrumentState) stepTick(dtSeconds float64, scen ScenarioParams, levels int) (newPrice, volume int64, bidTop, askTop int64, bids, asks []BookLevel, spec SnapshotSpec) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var effectiveVol float64
+	newPrice, volume, effectiveVol = s.stepPriceLocked(dtSeconds, scen)
+	bidTop, askTop, bids, asks = s.buildSyntheticOrderBookLocked(newPrice, effectiveVol, scen, levels)
+	spec = SnapshotSpec{
+		ID:         s.spec.ID,
+		ExchangeID: s.spec.ExchangeID,
+		Symbol:     s.spec.Symbol,
+		Currency:   s.spec.Currency,
+	}
+	return newPrice, volume, bidTop, askTop, bids, asks, spec
+}
+
+// SnapshotSpec captures immutable instrument identifiers for building a tick/book pair.
+type SnapshotSpec struct {
+	ID         string
+	ExchangeID string
+	Symbol     string
+	Currency   string
+}
+
 // stepPrice advances the instrument price using Geometric Brownian Motion with
 // mean-reverting volatility clustering, active scenario modifiers, and any applied price shock.
 func (s *instrumentState) stepPrice(dtSeconds float64, scen ScenarioParams) (newPrice int64, volume int64, effectiveVol float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stepPriceLocked(dtSeconds, scen)
+}
+
+func (s *instrumentState) stepPriceLocked(dtSeconds float64, scen ScenarioParams) (newPrice int64, volume int64, effectiveVol float64) {
 	// Mean-reverting volatility clustering (Ornstein-Uhlenbeck style multiplier in [0.6, 2.8])
 	volShock := s.rng.NormFloat64() * 0.05
 	s.regimeVolMult = clamp(0.96*s.regimeVolMult+0.04*1.0+volShock, 0.6, 2.8)
@@ -79,6 +121,12 @@ func (s *instrumentState) stepPrice(dtSeconds float64, scen ScenarioParams) (new
 // buildSyntheticOrderBook generates multi-level bid/ask depth around midMinor.
 // Every level is explicitly marked IsSynthetic=true and represents synthetic liquidity only.
 func (s *instrumentState) buildSyntheticOrderBook(midMinor int64, effectiveVol float64, scen ScenarioParams, levels int) (bidTop, askTop int64, bids, asks []BookLevel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buildSyntheticOrderBookLocked(midMinor, effectiveVol, scen, levels)
+}
+
+func (s *instrumentState) buildSyntheticOrderBookLocked(midMinor int64, effectiveVol float64, scen ScenarioParams, levels int) (bidTop, askTop int64, bids, asks []BookLevel) {
 	if levels <= 0 {
 		levels = 5
 	}

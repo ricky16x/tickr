@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"tickr/apps/trading-platform/notification-service/internal/domain"
@@ -59,13 +60,46 @@ type TaskPublisher interface {
 	PublishWithOptions(ctx context.Context, exchange, routingKey string, env events.Envelope, opts rabbitmq.PublishOptions) error
 }
 
+type idLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Processor orchestrates Kafka -> RabbitMQ dispatch and RabbitMQ -> DeliverySender execution.
 type Processor struct {
-	store      NotificationStore
-	pub        TaskPublisher
-	emailSend  DeliverySender
-	pushSend   DeliverySender
-	log        *slog.Logger
+	store     NotificationStore
+	pub       TaskPublisher
+	emailSend DeliverySender
+	pushSend  DeliverySender
+	log       *slog.Logger
+
+	idLockMu sync.Mutex
+	idLocks  map[string]*idLockEntry
+}
+
+func (p *Processor) acquireIDLock(id string) func() {
+	p.idLockMu.Lock()
+	if p.idLocks == nil {
+		p.idLocks = make(map[string]*idLockEntry)
+	}
+	entry, ok := p.idLocks[id]
+	if !ok {
+		entry = &idLockEntry{}
+		p.idLocks[id] = entry
+	}
+	entry.refs++
+	p.idLockMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		p.idLockMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(p.idLocks, id)
+		}
+		p.idLockMu.Unlock()
+	}
 }
 
 // NewProcessor creates a notification Processor.
@@ -99,7 +133,7 @@ func (p *Processor) HandleKafkaEvent(ctx context.Context, topic, _ string, env e
 		if err != nil {
 			return err
 		}
-		if !inserted && persisted.DeliveryStatus == domain.StatusSent {
+		if !inserted && persisted.DeliveryStatus != domain.StatusFailed {
 			continue
 		}
 		if p.pub == nil {
@@ -133,10 +167,15 @@ func (p *Processor) HandleRabbitTask(ctx context.Context, queue string, env even
 		return fmt.Errorf("missing notification ID in queue %s", queue)
 	}
 
-	// Mark delivered first under lock OR verify status; on adapter failure, do NOT mark SENT!
-	// Using a read-via-ClaimNotification or explicit Send before MarkDelivered guarantees failed deliveries never mark SENT.
+	unlock := p.acquireIDLock(n.ID)
+	defer unlock()
+
+	// Verify durable status before sending; return store errors instead of blindly sending duplicates.
 	claimed, _, err := p.store.ClaimNotification(ctx, n)
-	if err == nil && claimed.DeliveryStatus == domain.StatusSent {
+	if err != nil {
+		return err
+	}
+	if claimed.DeliveryStatus == domain.StatusSent || claimed.DeliveryStatus == domain.StatusDeadLettered {
 		return nil
 	}
 
@@ -158,10 +197,20 @@ func (p *Processor) ListNotifications(ctx context.Context, userID, channel strin
 	return p.store.ListUserNotifications(ctx, userID, channel, limit)
 }
 
-// RecordDeadLetter stores failed transport deliveries into deadletter_records.
+// RecordDeadLetter stores failed transport deliveries into deadletter_records and updates notification status.
 func (p *Processor) RecordDeadLetter(ctx context.Context, transport, source string, raw []byte, cause error) {
 	if p.store == nil || cause == nil {
 		return
 	}
-	_ = p.store.RecordDeadLetter(ctx, transport, source, "", "", cause.Error(), raw)
+	var eventID, aggID string
+	var env events.Envelope
+	if json.Unmarshal(raw, &env) == nil {
+		eventID = env.EventID
+		aggID = env.AggregateID
+		var notif domain.Notification
+		if len(env.Payload) > 0 && json.Unmarshal(env.Payload, &notif) == nil && notif.ID != "" {
+			_ = p.store.MarkAttemptFailed(ctx, notif.ID, domain.StatusDeadLettered, cause.Error())
+		}
+	}
+	_ = p.store.RecordDeadLetter(ctx, transport, source, eventID, aggID, cause.Error(), raw)
 }

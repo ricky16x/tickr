@@ -31,6 +31,7 @@ type memPortfolioStore struct {
 	settlements map[string]store.SettlementStatusRow
 	positions   map[string]domain.Position
 	orders      map[string]store.OrderState
+	pending     []store.PendingTradeRow
 	snapshots   []store.SnapshotRecord
 	failedCalls int
 }
@@ -69,6 +70,9 @@ func (m *memPortfolioStore) ReserveSecurities(_ context.Context, _, accountID, _
 }
 func (m *memPortfolioStore) ReleaseSecurities(_ context.Context, _ string, _ int64, _ bool) error {
 	return nil
+}
+func (m *memPortfolioStore) ReleaseSecuritiesWithIdempotency(ctx context.Context, _ string, reservationID string, qty int64, expire bool) error {
+	return m.ReleaseSecurities(ctx, reservationID, qty, expire)
 }
 func (m *memPortfolioStore) IsEventProcessed(_ context.Context, _, _ string) (bool, error) {
 	return false, nil
@@ -186,7 +190,9 @@ func (m *memPortfolioStore) ListSnapshots(_ context.Context, _, _ string, _ int)
 	return m.snapshots, nil
 }
 func (m *memPortfolioStore) ListUnsettledTrades(_ context.Context, _ string, _ int) ([]store.PendingTradeRow, error) {
-	return nil, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]store.PendingTradeRow(nil), m.pending...), nil
 }
 func (m *memPortfolioStore) CheckConsistency(_ context.Context, _ string, repaired int64) (store.ReconciliationReport, error) {
 	return store.ReconciliationReport{Status: "CLEAN", RepairedCount: repaired}, nil
@@ -415,5 +421,34 @@ func TestSellSettlementDebitsPositionBeforeCreditingProceeds(t *testing.T) {
 	if ledger.proceedsCalls.Load() != 1 || st.positions["acct-seller:NSE-SIM:RELIANCE"].TotalQuantity != 0 {
 		t.Fatalf("unexpected post-sell state: proceeds=%d qty=%d",
 			ledger.proceedsCalls.Load(), st.positions["acct-seller:NSE-SIM:RELIANCE"].TotalQuantity)
+	}
+}
+
+func TestRecoverPendingSettlementsContinuesAfterError(t *testing.T) {
+	st := newMemStore()
+	ledger := &fakeLedgerClient{availINR: 100000}
+	coord := service.NewCoordinator(st, ledger, &fakeMarketClient{}, nil, nil, nil)
+
+	now := time.Now().UTC()
+	st.pending = []store.PendingTradeRow{
+		{
+			TradeID: "trd-bad-sell", InstrumentID: "NSE-SIM:RELIANCE", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+			PriceMinor: 1000, Quantity: 5, SellOrderID: "ord-s-bad", SellerUserID: "u1", SellerAccountID: "acct-missing", ExecutedAt: now,
+		},
+		{
+			TradeID: "trd-good-buy", InstrumentID: "NSE-SIM:TCS", ExchangeID: "NSE-SIM", Symbol: "TCS", Currency: "INR",
+			PriceMinor: 2000, Quantity: 3, BuyOrderID: "ord-b-good", BuyerUserID: "u2", BuyerAccountID: "acct-u2", ExecutedAt: now,
+		},
+	}
+
+	repaired, err := coord.RecoverPendingSettlements(context.Background(), "")
+	if err == nil {
+		t.Fatal("expected error reporting the failed trade during partial recovery")
+	}
+	if repaired != 1 {
+		t.Fatalf("expected 1 repaired trade after skipping first failing trade, got %d", repaired)
+	}
+	if got := st.positions["acct-u2:NSE-SIM:TCS"].TotalQuantity; got != 3 {
+		t.Fatalf("expected second trade position settled to qty=3, got %d", got)
 	}
 }

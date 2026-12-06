@@ -184,13 +184,18 @@ void HttpServer::stop() {
   if (!running_.exchange(false)) {
     return;
   }
-  if (listen_fd_ >= 0) {
-    ::shutdown(listen_fd_, SHUT_RDWR);
-    ::close(listen_fd_);
-    listen_fd_ = -1;
+  const int lfd = listen_fd_;
+  if (lfd >= 0) {
+    // Shut down the listening socket to unblock poll()/accept() before joining accept_thread_,
+    // and only close listen_fd_ afterwards so another thread cannot reuse the fd mid-accept.
+    ::shutdown(lfd, SHUT_RDWR);
   }
   if (accept_thread_.joinable()) {
     accept_thread_.join();
+  }
+  if (listen_fd_ >= 0) {
+    ::close(listen_fd_);
+    listen_fd_ = -1;
   }
   {
     std::lock_guard<std::mutex> lock(queue_mu_);
@@ -209,9 +214,13 @@ void HttpServer::stop() {
 }
 
 void HttpServer::accept_loop() {
+  const int lfd = listen_fd_;
+  if (lfd < 0) {
+    return;
+  }
   while (running_.load()) {
     struct pollfd pfd {};
-    pfd.fd = listen_fd_;
+    pfd.fd = lfd;
     pfd.events = POLLIN;
     const int pr = ::poll(&pfd, 1, 100);
     if (pr <= 0) {
@@ -219,7 +228,7 @@ void HttpServer::accept_loop() {
     }
     struct sockaddr_in cli_addr {};
     socklen_t cli_len = sizeof(cli_addr);
-    const int cfd = ::accept(listen_fd_, reinterpret_cast<struct sockaddr*>(&cli_addr), &cli_len);
+    const int cfd = ::accept(lfd, reinterpret_cast<struct sockaddr*>(&cli_addr), &cli_len);
     if (cfd < 0) {
       continue;
     }

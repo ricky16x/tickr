@@ -138,10 +138,11 @@ type CommandResult struct {
 	AvgFillPriceMinor       int64           `json:"avg_fill_price_minor"`
 	CumulativeNotionalMinor int64           `json:"cumulative_notional_minor"`
 	RejectionReason         string          `json:"rejection_reason,omitempty"`
-	Trades            []TradeRecord   `json:"trades,omitempty"`
-	OrderUpdates      []OrderUpdate   `json:"order_updates,omitempty"`
-	Events            []MatchingEvent `json:"events,omitempty"`
-	ProcessedAt       time.Time       `json:"processed_at"`
+	Trades                  []TradeRecord   `json:"trades,omitempty"`
+	OrderUpdates            []OrderUpdate   `json:"order_updates,omitempty"`
+	Events                  []MatchingEvent `json:"events,omitempty"`
+	ProcessedAt             time.Time       `json:"processed_at"`
+	PriceUpdated            bool            `json:"-"`
 }
 
 // EngineSnapshot captures full deterministic state for snapshot + replay recovery.
@@ -263,6 +264,22 @@ func (e *InstrumentEngine) SeedProcessedCommands(cmdResults map[string]CommandRe
 	for id, res := range cmdResults {
 		res.Duplicate = false
 		e.recordProcessed(id, res)
+	}
+}
+
+// SeedCommand pairs a persisted command_id with its result in chronological order.
+type SeedCommand struct {
+	CommandID string
+	Result    CommandResult
+}
+
+// SeedProcessedCommandList seeds recovered commands in exact oldest-to-newest DB ordinal order
+// so FIFO dedupe cache eviction evicts the oldest entries first after restart.
+func (e *InstrumentEngine) SeedProcessedCommandList(items []SeedCommand) {
+	for _, it := range items {
+		res := it.Result
+		res.Duplicate = false
+		e.recordProcessed(it.CommandID, res)
 	}
 }
 
@@ -542,7 +559,7 @@ func (e *InstrumentEngine) executeActiveOrder(ord *orderbook.RestingOrder, res *
 	}
 
 	// Self-trade prevention: cancel aggressor remainder if resting it would cross our own opposite-side order.
-	if e.book.WouldSelfCross(ord.Side, ord.PriceMinor, ord.UserID, ord.AccountID) {
+	if e.book.WouldSelfCross(ord.Side, ord.PriceMinor, ord.UserID, ord.AccountID, now) {
 		return e.finalizeOrderResult(res, ord, StatusCancelled, EventOrderCancelled, cmdID, "self-trade prevention: would cross own resting order", now)
 	}
 
@@ -676,6 +693,12 @@ func (e *InstrumentEngine) handleModify(cmd Command, now time.Time) CommandResul
 	if !ok {
 		return e.rejectAtSeq(cmd, seq, now, fmt.Sprintf("resting limit order %s not found for modification", cmd.OrderID))
 	}
+	if ord.ExpiresAt != nil && !ord.ExpiresAt.IsZero() && !ord.ExpiresAt.After(now) {
+		if removed, exOk := e.book.Cancel(cmd.OrderID); exOk {
+			res := CommandResult{CommandID: cmd.CommandID, CommandType: cmd.Type, SequenceNumber: seq, Accepted: true}
+			return e.finalizeOrderResult(&res, removed, StatusExpired, EventOrderExpired, cmd.CommandID, "order expired prior to modify", now)
+		}
+	}
 	if ord.OrderType != orderbook.OrderTypeLimit {
 		return e.rejectAtSeq(cmd, seq, now, "only resting LIMIT orders support modification")
 	}
@@ -769,6 +792,9 @@ func (e *InstrumentEngine) handlePriceTick(cmd Command, now time.Time) CommandRe
 		Accepted:    true,
 	}
 	if cmd.LastPriceMinor > 0 {
+		if e.lastMarketPrice != cmd.LastPriceMinor {
+			res.PriceUpdated = true
+		}
 		e.lastMarketPrice = cmd.LastPriceMinor
 	}
 

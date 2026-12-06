@@ -52,6 +52,7 @@ type Engine struct {
 	latestQuotes map[string]Tick
 	latestBooks  map[string]OrderBook
 	candles      *candleAggregator
+	generation   uint64
 
 	outbound       chan TickBatch
 	scenarioEvents chan ScenarioChange
@@ -154,10 +155,20 @@ func (e *Engine) StatusSnapshot() StatusSnapshot {
 	}
 }
 
+// Generation returns the monotonically increasing reset generation counter.
+func (e *Engine) Generation() uint64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.generation
+}
+
 // Start begins the background ticker loop if not already running.
 func (e *Engine) Start(parent context.Context) StatusSnapshot {
 	e.mu.Lock()
-	if e.status == StatusRunning && e.cancelLoop != nil {
+	if e.cancelLoop != nil {
+		if e.status == StatusPaused {
+			e.status = StatusRunning
+		}
 		snap := e.snapshotLocked()
 		e.mu.Unlock()
 		return snap
@@ -270,7 +281,7 @@ func (e *Engine) ApplyShock(exchangeID, symbol string, shockBPS int32) (int, tim
 		if symbol != "" && st.spec.Symbol != symbol && st.spec.ID != symbol {
 			continue
 		}
-		st.pendingShockBPS += shockBPS
+		st.addShock(shockBPS)
 		affected++
 	}
 	if affected == 0 {
@@ -285,7 +296,7 @@ func (e *Engine) UpdateInstrument(spec InstrumentSpec) {
 	defer e.mu.Unlock()
 	e.specs[spec.ID] = spec
 	if st, ok := e.instruments[spec.ID]; ok {
-		st.spec = spec
+		st.setSpec(spec)
 	} else {
 		e.instruments[spec.ID] = newInstrumentState(spec, e.prngSeed)
 	}
@@ -296,6 +307,7 @@ func (e *Engine) Reset(newSeed int64) StatusSnapshot {
 	e.Stop()
 
 	e.mu.Lock()
+	e.generation++
 	if newSeed != 0 {
 		e.prngSeed = newSeed
 	} else {
@@ -313,9 +325,31 @@ func (e *Engine) Reset(newSeed int64) StatusSnapshot {
 		e.specs[id] = spec
 		e.instruments[id] = newInstrumentState(spec, e.prngSeed)
 	}
+	drainOutbound(e.outbound)
+	drainScenarios(e.scenarioEvents)
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
 	return snap
+}
+
+func drainOutbound(ch chan TickBatch) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
+func drainScenarios(ch chan ScenarioChange) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
 }
 
 // LatestQuote returns the most recently generated quote for an exchange/symbol if available.
@@ -346,6 +380,7 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 	e.mu.Lock()
 	e.tickSequence++
 	seq := e.tickSequence
+	gen := e.generation
 	dtSec := e.tickInterval.Seconds() * e.speedMultiplier
 	e.logicalTime = e.logicalTime.Add(time.Duration(dtSec * float64(time.Second)))
 	logicalTime := e.logicalTime
@@ -404,17 +439,14 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 				if ctx.Err() != nil {
 					return
 				}
-				// Lock engine briefly? Each instrumentState is disjoint per tick step,
-				// and simulation StepOnce executes sequentially per clock tick.
-				price, vol, effVol := st.stepPrice(dtSec, scenParams)
-				bidTop, askTop, bids, asks := st.buildSyntheticOrderBook(price, effVol, scenParams, bookDepth)
+				price, vol, bidTop, askTop, bids, asks, spec := st.stepTick(dtSec, scenParams, bookDepth)
 
 				t := Tick{
 					TickID:       uuid.NewString(),
-					InstrumentID: st.spec.ID,
-					ExchangeID:   st.spec.ExchangeID,
-					Symbol:       st.spec.Symbol,
-					Currency:     st.spec.Currency,
+					InstrumentID: spec.ID,
+					ExchangeID:   spec.ExchangeID,
+					Symbol:       spec.Symbol,
+					Currency:     spec.Currency,
 					TickSequence: seq,
 					LogicalTime:  logicalTime,
 					PriceMinor:   price,
@@ -424,9 +456,9 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 					Scenario:     scenCode,
 				}
 				book := OrderBook{
-					ExchangeID:     st.spec.ExchangeID,
-					Symbol:         st.spec.Symbol,
-					Currency:       st.spec.Currency,
+					ExchangeID:     spec.ExchangeID,
+					Symbol:         spec.Symbol,
+					Currency:       spec.Currency,
 					Bids:           bids,
 					Asks:           asks,
 					SimulationTime: logicalTime,
@@ -446,6 +478,7 @@ func (e *Engine) StepOnce(ctx context.Context) (TickBatch, error) {
 
 	batch := TickBatch{
 		TickSequence:   seq,
+		Generation:     gen,
 		LogicalTime:    logicalTime,
 		ActiveScenario: scenCode,
 		Ticks:          make([]Tick, 0, len(states)),

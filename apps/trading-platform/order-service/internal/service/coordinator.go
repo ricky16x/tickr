@@ -26,6 +26,7 @@ import (
 	matchingv1 "tickr/shared/gen/go/matching/v1"
 	portfoliov1 "tickr/shared/gen/go/portfolio/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -34,7 +35,7 @@ import (
 // so order-service never mutates positions or security_reservations tables directly.
 type SecuritiesClient interface {
 	ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error)
-	ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error
+	ReleaseSecurities(ctx context.Context, idempotencyKey, reservationID string, qty int64, expire bool) error
 }
 
 // OrderStore defines authoritative order & idempotency persistence needed by Coordinator.
@@ -127,44 +128,46 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 		return domain.Order{}, code, nil, err
 	}
 
-	assess, err := c.risk.CheckOrder(ctx, in)
-	if err != nil {
-		alertCtx, cancel := detachContext(ctx, 5*time.Second)
-		alertErr := c.store.EnqueueOutboxEvent(alertCtx, "trading.risk.alerts", in.UserID, "risk.order.rejected", in.UserID, in.CorrelationID, in.IdempotencyKey, map[string]any{
-			"user_id":     in.UserID,
-			"exchange_id": in.ExchangeID,
-			"symbol":      in.Symbol,
-			"side":        in.Side,
-			"order_type":  in.OrderType,
-			"quantity":    in.Quantity,
-			"reason":      err.Error(),
-			"severity":    "WARNING",
-		})
-		cancel()
-		if alertErr != nil && c.log != nil {
-			c.log.Warn("failed persisting risk alert outbox event", "user_id", in.UserID, "error", alertErr)
-		}
-		return failAndReturn(err)
-	}
-
 	orderID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("tickr:order:"+in.UserID+":"+in.IdempotencyKey)).String()
 	attempt := max(1, idem.Attempt)
 	reserveIdemKey := fmt.Sprintf("order-reserve:%s:%s:%d", in.UserID, in.IdempotencyKey, attempt)
 	secReserveIdemKey := fmt.Sprintf("sec-reserve:%s:%s:%d", in.UserID, in.IdempotencyKey, attempt)
-	now := time.Now().UTC()
-	cur := assess.Instrument.Currency
 
 	var ord domain.Order
 	if existingOrd, _, gErr := c.store.GetOrder(ctx, in.UserID, orderID); gErr == nil {
 		if existingOrd.Status != domain.StatusAccepted {
 			if existingOrd.Status != domain.StatusRejected {
-				_ = c.store.CompleteIdempotency(ctx, in.UserID, in.IdempotencyKey, existingOrd.ID, http.StatusCreated, existingOrd)
+				completeCtx, cancel := detachContext(ctx, 5*time.Second)
+				_ = c.store.CompleteIdempotency(completeCtx, in.UserID, in.IdempotencyKey, existingOrd.ID, http.StatusCreated, existingOrd)
+				cancel()
 				return existingOrd, http.StatusCreated, nil, nil
 			}
-			return domain.Order{}, http.StatusConflict, nil, apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected")
+			return failAndReturn(apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected"))
 		}
 		ord = existingOrd
 	} else {
+		assess, err := c.risk.CheckOrder(ctx, in)
+		if err != nil {
+			alertCtx, cancel := detachContext(ctx, 5*time.Second)
+			alertErr := c.store.EnqueueOutboxEvent(alertCtx, "trading.risk.alerts", in.UserID, "risk.order.rejected", in.UserID, in.CorrelationID, in.IdempotencyKey, map[string]any{
+				"user_id":     in.UserID,
+				"exchange_id": in.ExchangeID,
+				"symbol":      in.Symbol,
+				"side":        in.Side,
+				"order_type":  in.OrderType,
+				"quantity":    in.Quantity,
+				"reason":      err.Error(),
+				"severity":    "WARNING",
+			})
+			cancel()
+			if alertErr != nil && c.log != nil {
+				c.log.Warn("failed persisting risk alert outbox event", "user_id", in.UserID, "error", alertErr)
+			}
+			return failAndReturn(err)
+		}
+
+		now := time.Now().UTC()
+		cur := assess.Instrument.Currency
 		var reservationID string
 		var reservedAmountMinor int64
 
@@ -255,7 +258,7 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 							completeCancel()
 							return existingOrd, http.StatusCreated, nil, nil
 						}
-						return domain.Order{}, http.StatusConflict, nil, apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected")
+						return failAndReturn(apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected"))
 					}
 					ord = existingOrd
 				} else {
@@ -269,16 +272,17 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 	}
 
 	if c.matching != nil {
+		cur := ord.Currency
 		var expProto *timestamppb.Timestamp
-		if in.ExpiresAt != nil && !in.ExpiresAt.IsZero() {
-			expProto = timestamppb.New(*in.ExpiresAt)
+		if ord.ExpiresAt != nil && !ord.ExpiresAt.IsZero() {
+			expProto = timestamppb.New(*ord.ExpiresAt)
 		}
 		var pxProto, stopProto, maxPriceProto *commonv1.Money
-		if in.LimitPriceMinor > 0 {
-			pxProto = &commonv1.Money{Currency: cur, MinorUnits: in.LimitPriceMinor, Scale: 2}
+		if ord.LimitPriceMinor != nil && *ord.LimitPriceMinor > 0 {
+			pxProto = &commonv1.Money{Currency: cur, MinorUnits: *ord.LimitPriceMinor, Scale: 2}
 		}
-		if in.StopPriceMinor > 0 {
-			stopProto = &commonv1.Money{Currency: cur, MinorUnits: in.StopPriceMinor, Scale: 2}
+		if ord.StopPriceMinor != nil && *ord.StopPriceMinor > 0 {
+			stopProto = &commonv1.Money{Currency: cur, MinorUnits: *ord.StopPriceMinor, Scale: 2}
 		}
 		if ord.Side == domain.SideBuy &&
 			(ord.OrderType == domain.OrderTypeMarket || ord.OrderType == domain.OrderTypeStopMarket) &&
@@ -433,30 +437,42 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 			revertPendingCancel(ord)
 			return domain.Order{}, apperrors.New(apperrors.CodeConflict, mResp.GetRejectionReason())
 		}
+		targetCum := mResp.GetCumulativeNotionalMinor()
+		if targetCum <= 0 {
+			for _, tr := range mResp.GetTrades() {
+				targetCum += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
+			}
+		}
+		notionalDelta := int64(0)
+		if targetCum > ord.CumulativeNotionalMinor {
+			notionalDelta = targetCum - ord.CumulativeNotionalMinor
+		}
 		applyCtx, applyCancel := detachContext(ctx, 5*time.Second)
-		ord, err = c.store.ApplyMatchingOutcome(
+		updOrd, uErr := c.store.ApplyMatchingOutcome(
 			applyCtx,
 			orderID,
 			mResp.GetOrderStatus(),
 			mResp.GetFilledQuantity(),
 			mResp.GetRemainingQuantity(),
 			mResp.GetAvgFillPrice().GetMinorUnits(),
-			0,
+			notionalDelta,
 			"cancelled by user",
 			"matching-engine",
 		)
 		applyCancel()
-		if err != nil {
-			return domain.Order{}, err
+		if uErr != nil {
+			return domain.Order{}, uErr
 		}
+		ord = updOrd
 	} else {
 		applyCtx, applyCancel := detachContext(ctx, 5*time.Second)
-		ord, err = c.store.ApplyMatchingOutcome(applyCtx, orderID, domain.StatusCancelled, ord.FilledQuantity, ord.RemainingQuantity, ord.AvgFillPriceMinor, 0, "cancelled by user", "order-service")
+		updOrd, uErr := c.store.ApplyMatchingOutcome(applyCtx, orderID, domain.StatusCancelled, ord.FilledQuantity, ord.RemainingQuantity, ord.AvgFillPriceMinor, 0, "cancelled by user", "order-service")
 		applyCancel()
-		if err != nil {
+		if uErr != nil {
 			revertPendingCancel(ord)
-			return domain.Order{}, err
+			return domain.Order{}, uErr
 		}
+		ord = updOrd
 	}
 
 	c.releaseUnusedAfterTerminal(context.Background(), ord, false)
@@ -655,6 +671,12 @@ func (c *Coordinator) dispatchReleaseTask(ctx context.Context, task domain.Relea
 	}
 
 	if err := c.executeReleaseTask(releaseCtx, task); err != nil {
+		if c.isReleaseAlreadySettled(releaseCtx, task, err) {
+			if enqErr == nil {
+				_ = c.store.CompleteReleaseTask(releaseCtx, task.OrderID)
+			}
+			return
+		}
 		c.log.Warn("failed executing reservation release; queued for sweeper retry",
 			"order_id", task.OrderID, "reservation_id", task.ReservationID, "error", err)
 		if enqErr == nil {
@@ -691,7 +713,19 @@ func (c *Coordinator) executeReleaseTask(ctx context.Context, task domain.Releas
 	if c.securities == nil {
 		return nil
 	}
-	return c.securities.ReleaseSecurities(ctx, task.ReservationID, task.ReleaseAmountMinor, task.Expire)
+	return c.securities.ReleaseSecurities(ctx, task.IdempotencyKey, task.ReservationID, task.ReleaseAmountMinor, task.Expire)
+}
+
+func (c *Coordinator) isReleaseAlreadySettled(ctx context.Context, task domain.ReleaseTask, releaseErr error) bool {
+	if task.Side != domain.SideBuy || c.ledger == nil || status.Code(releaseErr) != codes.FailedPrecondition {
+		return false
+	}
+	resp, err := c.ledger.GetReservation(ctx, &ledgerv1.GetReservationRequest{ReservationId: task.ReservationID})
+	if err != nil {
+		return false
+	}
+	st := resp.GetStatus()
+	return (st == "RELEASED" || st == "EXPIRED" || st == "SETTLED") && resp.GetRemainingAmount().GetMinorUnits() == 0
 }
 
 // SweepPendingReleases retries due reservation releases queued by failed/terminal orders.
@@ -703,6 +737,12 @@ func (c *Coordinator) SweepPendingReleases(ctx context.Context, limit int) (int,
 	completed := 0
 	for _, task := range tasks {
 		if err := c.executeReleaseTask(ctx, task); err != nil {
+			if c.isReleaseAlreadySettled(ctx, task, err) {
+				if cErr := c.store.CompleteReleaseTask(ctx, task.OrderID); cErr == nil {
+					completed++
+				}
+				continue
+			}
 			c.log.Warn("release sweeper retry failed", "order_id", task.OrderID, "reservation_id", task.ReservationID, "error", err)
 			_ = c.store.RescheduleReleaseTask(ctx, task.OrderID, time.Now().Add(5*time.Second), err.Error())
 			continue
@@ -873,10 +913,13 @@ func (g *GRPCPortfolioSecurities) ReserveSecurities(ctx context.Context, idempot
 	return resp.GetReservationId(), nil
 }
 
-// ReleaseSecurities releases unused reserved shares via portfolio-service.
-func (g *GRPCPortfolioSecurities) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
+// ReleaseSecurities releases unused reserved shares idempotently via portfolio-service.
+func (g *GRPCPortfolioSecurities) ReleaseSecurities(ctx context.Context, idempotencyKey, reservationID string, qty int64, expire bool) error {
 	if strings.TrimSpace(reservationID) == "" {
 		return nil
+	}
+	if strings.TrimSpace(idempotencyKey) != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-idempotency-key", strings.TrimSpace(idempotencyKey))
 	}
 	_, err := g.Client.ReleaseSecurities(ctx, &portfoliov1.ReleaseSecuritiesRequest{
 		ReservationId: reservationID,

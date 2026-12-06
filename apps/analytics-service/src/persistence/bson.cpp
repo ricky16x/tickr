@@ -1,7 +1,9 @@
 #include "persistence/bson.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -164,10 +166,23 @@ void encode_element(std::vector<std::uint8_t>& out, std::string_view key, const 
     } else if constexpr (std::is_same_v<T, std::string>) {
       return Json::Value(v);
     } else if constexpr (std::is_same_v<T, BsonUtcDate>) {
-      const auto tp = std::chrono::system_clock::time_point(std::chrono::milliseconds(v.millis_since_epoch));
-      const std::time_t tt = std::chrono::system_clock::to_time_t(tp);
+      std::int64_t secs = v.millis_since_epoch / 1000;
+      if (v.millis_since_epoch < 0 && (v.millis_since_epoch % 1000) != 0) {
+        --secs;
+      }
+      // Clamp to safe UTC timestamp bounds [year 0000 .. year 9999] before gmtime_r.
+      constexpr std::int64_t kMinSec = -62167219200LL;
+      constexpr std::int64_t kMaxSec = 253402300799LL;
+      if (secs < kMinSec || secs > kMaxSec ||
+          secs < static_cast<std::int64_t>(std::numeric_limits<std::time_t>::min()) ||
+          secs > static_cast<std::int64_t>(std::numeric_limits<std::time_t>::max())) {
+        return Json::Value(std::to_string(v.millis_since_epoch));
+      }
+      const std::time_t tt = static_cast<std::time_t>(secs);
       std::tm tm_utc{};
-      gmtime_r(&tt, &tm_utc);
+      if (gmtime_r(&tt, &tm_utc) == nullptr) {
+        return Json::Value(std::to_string(v.millis_since_epoch));
+      }
       std::ostringstream oss;
       oss << std::put_time(&tm_utc, "%Y-%m-%dT%H:%M:%SZ");
       return Json::Value(oss.str());
@@ -205,6 +220,9 @@ std::int64_t BsonValue::as_int64(std::int64_t fallback) const noexcept {
     return *i64;
   }
   if (const auto* d = std::get_if<double>(&data)) {
+    if (!std::isfinite(*d) || *d < -9223372036854775808.0 || *d >= 9223372036854775808.0) {
+      return fallback;
+    }
     return static_cast<std::int64_t>(*d);
   }
   return fallback;

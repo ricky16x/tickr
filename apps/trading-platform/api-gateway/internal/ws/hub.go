@@ -152,7 +152,16 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string) {
 		return
 	}
 
-	conn, err := h.upgrader.Upgrade(w, r, nil)
+	var respHeader http.Header
+	for _, proto := range strings.Split(r.Header.Get("Sec-WebSocket-Protocol"), ",") {
+		p := strings.TrimSpace(proto)
+		if strings.HasPrefix(p, "bearer.") && len(p) > len("bearer.") {
+			respHeader = http.Header{"Sec-WebSocket-Protocol": []string{p}}
+			break
+		}
+	}
+
+	conn, err := h.upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
 		h.log.Warn("websocket upgrade failed", "error", err)
 		return

@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"tickr/apps/trading-platform/ledger-service/internal/store"
@@ -28,6 +29,9 @@ func (s *GRPCServer) CreateAccount(ctx context.Context, req *ledgerv1.CreateAcco
 	cur := money.Currency(req.GetCurrency())
 	var initMinor int64
 	if req.GetInitialFunding() != nil {
+		if initCur := strings.TrimSpace(req.GetInitialFunding().GetCurrency()); initCur != "" && !strings.EqualFold(initCur, string(cur)) {
+			return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeInvalidArgument, "initial_funding currency mismatch"))
+		}
 		initMinor = req.GetInitialFunding().GetMinorUnits()
 	}
 	bal, err := s.store.CreateAccount(ctx, req.GetIdempotencyKey(), req.GetUserId(), req.GetTradingAccountId(), cur, initMinor, req.GetCorrelationId())
@@ -67,10 +71,16 @@ func (s *GRPCServer) ReserveFunds(ctx context.Context, req *ledgerv1.ReserveFund
 
 func (s *GRPCServer) ReleaseFunds(ctx context.Context, req *ledgerv1.ReleaseFundsRequest) (*ledgerv1.ReleaseFundsResponse, error) {
 	var releaseMinor int64
+	var cur money.Currency
 	if req.GetAmount() != nil {
-		releaseMinor = req.GetAmount().GetMinorUnits()
+		amt, err := money.New(req.GetAmount().GetMinorUnits(), money.Currency(req.GetAmount().GetCurrency()))
+		if err != nil || amt.MinorUnits <= 0 {
+			return nil, apperrors.ToGRPCError(apperrors.New(apperrors.CodeInvalidArgument, "explicit release amount must be positive with valid currency"))
+		}
+		releaseMinor = amt.MinorUnits
+		cur = amt.Currency
 	}
-	res, err := s.store.ReleaseFunds(ctx, req.GetIdempotencyKey(), req.GetReservationId(), releaseMinor, false, req.GetCorrelationId())
+	res, err := s.store.ReleaseFundsWithCurrency(ctx, req.GetIdempotencyKey(), req.GetReservationId(), releaseMinor, cur, false, req.GetCorrelationId())
 	if err != nil {
 		return nil, apperrors.ToGRPCError(err)
 	}

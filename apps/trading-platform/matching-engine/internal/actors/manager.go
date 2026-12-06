@@ -356,6 +356,11 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 		return
 	}
 
+	// Stamp deterministic execution timestamp before Apply + Persist so crash replay sees the exact same Now.
+	if req.cmd.Now.IsZero() {
+		req.cmd.Now = time.Now().UTC()
+	}
+
 	// Record a compact incremental undo journal before matching when persistence is attached
 	// so rollback runs in O(touched orders) without copying the full book or dropping dedupe cache.
 	var res matching.CommandResult

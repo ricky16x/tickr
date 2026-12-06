@@ -4,6 +4,7 @@ package domain
 
 import (
 	"fmt"
+	"math/big"
 	"time"
 
 	apperrors "tickr/pkg/errors"
@@ -96,6 +97,10 @@ func ApplySellFill(pos Position, fillQty, fillPriceMinor int64) (Position, int64
 	if fillQty > pos.TotalQuantity {
 		return pos, 0, apperrors.New(apperrors.CodeConflict, fmt.Sprintf("sell fill qty %d exceeds held quantity %d", fillQty, pos.TotalQuantity))
 	}
+	proceedsMoney, err := money.Money{MinorUnits: fillPriceMinor, Currency: money.Currency(pos.Currency)}.MulQuantity(fillQty)
+	if err != nil {
+		return pos, 0, apperrors.New(apperrors.CodeInvalidArgument, "sell fill proceeds overflow int64")
+	}
 
 	var costRemoved int64
 	remainingQty := pos.TotalQuantity - fillQty
@@ -104,13 +109,20 @@ func ApplySellFill(pos Position, fillQty, fillPriceMinor int64) (Position, int64
 		pos.TotalCostMinor = 0
 		pos.AvgCostMinor = 0
 	} else {
-		// Exact integer proportional cost basis relief; any remainder stays with remaining shares.
-		costRemoved = (pos.TotalCostMinor * fillQty) / pos.TotalQuantity
+		// Exact integer proportional cost basis relief; use arbitrary precision to avoid int64 multiplication overflow.
+		var num, den, rem big.Int
+		num.Mul(big.NewInt(pos.TotalCostMinor), big.NewInt(fillQty))
+		den.SetInt64(pos.TotalQuantity)
+		num.QuoRem(&num, &den, &rem)
+		if !num.IsInt64() {
+			return pos, 0, apperrors.New(apperrors.CodeInvalidArgument, "sell fill cost relief overflows int64")
+		}
+		costRemoved = num.Int64()
 		pos.TotalCostMinor -= costRemoved
 		pos.AvgCostMinor = pos.TotalCostMinor / remainingQty
 	}
 
-	proceeds := fillQty * fillPriceMinor
+	proceeds := proceedsMoney.MinorUnits
 	realizedDelta := proceeds - costRemoved
 
 	pos.TotalQuantity = remainingQty

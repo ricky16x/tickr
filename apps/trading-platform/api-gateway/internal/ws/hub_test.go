@@ -238,3 +238,24 @@ func TestWebSocketGRPCRelayDisconnectAndReconnect(t *testing.T) {
 		t.Fatalf("expected 1 active client after disconnect/reconnect, got %d", hub.ClientCount())
 	}
 }
+
+func TestServeWSEchoesBearerSubprotocol(t *testing.T) {
+	hub := NewHub(HubConfig{}, logger.New("ws-subproto-test", "info", io.Discard))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hub.ServeWS(w, r, "user-1")
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	dialer := websocket.Dialer{
+		Subprotocols: []string{"json", "bearer.test-token-123"},
+	}
+	conn, resp, err := dialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial with subprotocol failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if got := resp.Header.Get("Sec-WebSocket-Protocol"); got != "bearer.test-token-123" {
+		t.Fatalf("expected echoed Sec-WebSocket-Protocol bearer.test-token-123, got %q", got)
+	}
+}

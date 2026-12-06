@@ -57,6 +57,7 @@ type PortfolioStore interface {
 	GetAvailableShares(ctx context.Context, accountID, instrumentID string) (int64, int64, error)
 	ReserveSecurities(ctx context.Context, idempotencyKey, accountID, userID, instrumentID, orderID string, qty int64) (string, error)
 	ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error
+	ReleaseSecuritiesWithIdempotency(ctx context.Context, idempotencyKey, reservationID string, qty int64, expire bool) error
 	MarkSettlementFailed(ctx context.Context, leg store.TradeLeg, cause error) error
 	LookupOrderState(ctx context.Context, orderID string) (store.OrderState, error)
 	ListUserAccounts(ctx context.Context, userID, currencyFilter string) ([]store.UserAccountInfo, error)
@@ -186,7 +187,14 @@ func (c *Coordinator) SettleTradeEvent(ctx context.Context, tr TradePayload, eve
 		return apperrors.New(apperrors.CodeUnavailable, "ledger client unavailable")
 	}
 
-	notional := tr.Quantity * tr.PriceMinor
+	if tr.Quantity <= 0 || tr.PriceMinor <= 0 {
+		return apperrors.New(apperrors.CodeInvalidArgument, "trade quantity and price must be positive")
+	}
+	notionalMoney, err := money.Money{MinorUnits: tr.PriceMinor, Currency: money.Currency(tr.Currency)}.MulQuantity(tr.Quantity)
+	if err != nil {
+		return apperrors.New(apperrors.CodeInvalidArgument, "trade notional overflows int64")
+	}
+	notional := notionalMoney.MinorUnits
 	if tr.BuyerUserID != "" {
 		resID := tr.BuyReservationID
 		var ordState store.OrderState
@@ -253,6 +261,11 @@ func (c *Coordinator) SettleTradeEvent(ctx context.Context, tr TradePayload, eve
 		c.enqueueBackgroundSnapshot(ctx, tr.SellerUserID, tr.CorrelationID, tr.TradeID)
 	}
 
+	if eventID != "" {
+		if err := c.store.RecordProcessedEvent(ctx, "portfolio-service-settlement-v1", eventID, "trading.trades.executed", "matching.trade.executed", tr.InstrumentID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -427,7 +440,8 @@ func (c *Coordinator) RecoverPendingSettlements(ctx context.Context, userID stri
 	if err != nil {
 		return 0, err
 	}
-	var repaired int64
+	var repaired, failed int64
+	var firstErr error
 	for _, t := range pending {
 		tr := TradePayload{
 			TradeID:           t.TradeID,
@@ -449,9 +463,19 @@ func (c *Coordinator) RecoverPendingSettlements(ctx context.Context, userID stri
 			ExecutedAt:        t.ExecutedAt,
 		}
 		if err := c.SettleTradeEvent(ctx, tr, ""); err != nil {
-			return repaired, err
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			if c.log != nil {
+				c.log.Warn("failed recovering unsettled trade", "trade_id", t.TradeID, "error", err)
+			}
+			continue
 		}
 		repaired++
+	}
+	if firstErr != nil {
+		return repaired, fmt.Errorf("recovered %d trades with %d failures (first: %w)", repaired, failed, firstErr)
 	}
 	return repaired, nil
 }
@@ -630,4 +654,9 @@ func (c *Coordinator) ReserveSecurities(ctx context.Context, idempotencyKey, acc
 // ReleaseSecurities releases unused reserved shares back to available holdings.
 func (c *Coordinator) ReleaseSecurities(ctx context.Context, reservationID string, qty int64, expire bool) error {
 	return c.store.ReleaseSecurities(ctx, reservationID, qty, expire)
+}
+
+// ReleaseSecuritiesWithIdempotency releases unused reserved shares idempotently when an idempotency key is provided.
+func (c *Coordinator) ReleaseSecuritiesWithIdempotency(ctx context.Context, idempotencyKey, reservationID string, qty int64, expire bool) error {
+	return c.store.ReleaseSecuritiesWithIdempotency(ctx, idempotencyKey, reservationID, qty, expire)
 }

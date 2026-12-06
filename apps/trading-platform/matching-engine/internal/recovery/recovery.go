@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -88,18 +89,23 @@ func RecoverInstrument(ctx context.Context, pool *pgxpool.Pool, instrumentID str
 		return nil, fmt.Errorf("query latest snapshot: %w", err)
 	}
 
-	// Load prior processed command results at or before snapOrdinal for idempotency dedup on restart.
+	// Load prior processed command results at or before snapOrdinal in ascending chronological order
+	// for deterministic FIFO idempotency dedup cache seeding on restart.
 	if eng != nil {
 		seedRows, err := pool.Query(ctx, `
 			SELECT command_id, result_payload
-			FROM matching_commands
-			WHERE instrument_id = $1 AND log_ordinal <= $2
-			ORDER BY log_ordinal DESC
-			LIMIT 10000`, instrumentID, snapOrdinal)
+			FROM (
+				SELECT command_id, result_payload, log_ordinal
+				FROM matching_commands
+				WHERE instrument_id = $1 AND log_ordinal <= $2
+				ORDER BY log_ordinal DESC
+				LIMIT 10000
+			) sub
+			ORDER BY log_ordinal ASC`, instrumentID, snapOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("query snapshot command history: %w", err)
 		}
-		seedMap := make(map[string]matching.CommandResult)
+		var seedList []matching.SeedCommand
 		for seedRows.Next() {
 			var cid string
 			var rawRes []byte
@@ -109,17 +115,21 @@ func RecoverInstrument(ctx context.Context, pool *pgxpool.Pool, instrumentID str
 			}
 			var cr matching.CommandResult
 			if err := json.Unmarshal(rawRes, &cr); err == nil {
-				seedMap[cid] = cr
+				seedList = append(seedList, matching.SeedCommand{CommandID: cid, Result: cr})
 			}
 		}
+		seedErr := seedRows.Err()
 		seedRows.Close()
-		eng.SeedProcessedCommands(seedMap)
+		if seedErr != nil {
+			return nil, seedErr
+		}
+		eng.SeedProcessedCommandList(seedList)
 	}
 
 	// Replay every command strictly after snapOrdinal in authoritative monotonic log_ordinal order,
-	// ensuring sequence_number=0 commands (synthetic book updates, rejections) are never dropped.
+	// ensuring sequence_number=0 commands (synthetic book updates, price changes, rejections) are never dropped.
 	replayRows, err := pool.Query(ctx, `
-		SELECT command_id, payload, sequence_number
+		SELECT command_id, payload, sequence_number, processed_at
 		FROM matching_commands
 		WHERE instrument_id = $1 AND log_ordinal > $2
 		ORDER BY log_ordinal ASC`, instrumentID, snapOrdinal)
@@ -132,12 +142,16 @@ func RecoverInstrument(ctx context.Context, pool *pgxpool.Pool, instrumentID str
 		var cid string
 		var rawCmd []byte
 		var seq int64
-		if err := replayRows.Scan(&cid, &rawCmd, &seq); err != nil {
+		var processedAt time.Time
+		if err := replayRows.Scan(&cid, &rawCmd, &seq, &processedAt); err != nil {
 			return nil, err
 		}
 		var cmd matching.Command
 		if err := json.Unmarshal(rawCmd, &cmd); err != nil {
 			return nil, fmt.Errorf("unmarshal replay command %s: %w", cid, err)
+		}
+		if cmd.Now.IsZero() && !processedAt.IsZero() {
+			cmd.Now = processedAt.UTC()
 		}
 		if eng == nil {
 			eng = matching.NewInstrumentEngine(instrumentID, cmd.ExchangeID, cmd.Symbol, cmd.Currency)

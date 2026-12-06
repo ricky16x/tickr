@@ -180,4 +180,50 @@ func TestConcurrentLifecyclePauseResumeSpeedReset(t *testing.T) {
 	if snap.Status != StatusStopped || snap.TickSequence != 0 || snap.PRNGSeed != 5678 {
 		t.Fatalf("unexpected reset snapshot: %+v", snap)
 	}
+	if gen := e.Generation(); gen != 1 {
+		t.Fatalf("expected generation=1 after reset, got %d", gen)
+	}
+}
+
+func TestStartWhenPausedDoesNotDuplicateLoopAndCandleDeltaVolume(t *testing.T) {
+	cfg := EngineConfig{
+		PRNGSeed:          99,
+		TickInterval:      15 * time.Millisecond,
+		OutboundQueueSize: 32,
+		WorkerCount:       2,
+	}
+	e, err := NewEngine(cfg, testExchanges(), testInstruments())
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	e.Start(t.Context())
+	e.Pause()
+	// Calling Start while paused must reuse existing loop rather than spawning another goroutine.
+	snap := e.Start(t.Context())
+	if snap.Status != StatusRunning {
+		t.Fatalf("expected RUNNING after Start from PAUSED, got %s", snap.Status)
+	}
+	e.Reset(0)
+	if len(e.Outbound()) != 0 {
+		t.Fatalf("expected outbound channel drained after Reset, got %d items", len(e.Outbound()))
+	}
+
+	b1, err := e.StepOnce(t.Context())
+	if err != nil {
+		t.Fatalf("StepOnce 1: %v", err)
+	}
+	b2, err := e.StepOnce(t.Context())
+	if err != nil {
+		t.Fatalf("StepOnce 2: %v", err)
+	}
+	for _, c := range b2.Candles {
+		for _, tk := range b2.Ticks {
+			if tk.Symbol == c.Symbol && tk.ExchangeID == c.ExchangeID {
+				if c.DeltaVolume != tk.Volume {
+					t.Fatalf("expected DeltaVolume=%d matching single tick, got %d (cumulative %d)", tk.Volume, c.DeltaVolume, c.Volume)
+				}
+			}
+		}
+	}
+	_ = b1
 }

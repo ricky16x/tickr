@@ -36,6 +36,22 @@ std::pair<std::string, std::uint16_t> parse_http_host_port(std::string url) {
   return {host, port};
 }
 
+void validate_market_token(std::string_view token, const char* field, bool allow_symbol_punct) {
+  if (token.empty() || token.size() > 64) {
+    throw std::invalid_argument(std::string(field) + " must be 1..64 characters");
+  }
+  if (token.find("..") != std::string_view::npos) {
+    throw std::invalid_argument(std::string(field) + " contains invalid path sequence");
+  }
+  for (char raw : token) {
+    const auto ch = static_cast<unsigned char>(raw);
+    const bool ok = std::isalnum(ch) != 0 || (allow_symbol_punct && (ch == '.' || ch == '_' || ch == ':' || ch == '-'));
+    if (!ok) {
+      throw std::invalid_argument(std::string(field) + " contains invalid characters");
+    }
+  }
+}
+
 } // namespace
 
 HttpMarketDataClient::HttpMarketDataClient(std::string base_url) {
@@ -48,8 +64,12 @@ std::vector<Candle> HttpMarketDataClient::fetch_candles(
     const std::string& symbol,
     const std::string& interval,
     std::int32_t limit) {
-  if (symbol.empty()) {
-    throw std::invalid_argument("symbol is required");
+  validate_market_token(symbol, "symbol", true);
+  const std::string effective_interval = interval.empty() ? "1m" : interval;
+  validate_market_token(effective_interval, "interval", false);
+  const std::int32_t effective_limit = limit > 0 ? limit : 200;
+  if (effective_limit > 5000) {
+    throw std::invalid_argument("limit must not exceed 5000");
   }
 
   struct addrinfo hints {};
@@ -89,8 +109,8 @@ std::vector<Candle> HttpMarketDataClient::fetch_candles(
 
   std::ostringstream req;
   req << "GET /api/v1/market/candles/" << symbol
-      << "?interval=" << (interval.empty() ? "1m" : interval)
-      << "&limit=" << (limit > 0 ? limit : 200)
+      << "?interval=" << effective_interval
+      << "&limit=" << effective_limit
       << " HTTP/1.1\r\n"
       << "Host: " << host_ << ":" << port_str << "\r\n"
       << "Connection: close\r\n\r\n";

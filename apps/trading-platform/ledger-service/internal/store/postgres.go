@@ -334,6 +334,18 @@ func (s *PostgresLedgerStore) ReleaseFunds(
 	expire bool,
 	correlationID string,
 ) (ReservationRecord, error) {
+	return s.ReleaseFundsWithCurrency(ctx, idempotencyKey, reservationID, releaseMinor, "", expire, correlationID)
+}
+
+// ReleaseFundsWithCurrency releases all or part of an active reservation, enforcing expectedCurrency when non-empty.
+func (s *PostgresLedgerStore) ReleaseFundsWithCurrency(
+	ctx context.Context,
+	idempotencyKey, reservationID string,
+	releaseMinor int64,
+	expectedCurrency money.Currency,
+	expire bool,
+	correlationID string,
+) (ReservationRecord, error) {
 	if strings.TrimSpace(idempotencyKey) == "" || strings.TrimSpace(reservationID) == "" {
 		return ReservationRecord{}, apperrors.New(apperrors.CodeInvalidArgument, "idempotency_key and reservation_id are required")
 	}
@@ -358,6 +370,9 @@ func (s *PostgresLedgerStore) ReleaseFunds(
 		res, err := s.lockReservation(ctx, tx, reservationID)
 		if err != nil {
 			return err
+		}
+		if expectedCurrency != "" && res.Currency != expectedCurrency {
+			return apperrors.New(apperrors.CodeInvalidArgument, "release currency mismatch")
 		}
 		if res.Status != "ACTIVE" && res.Status != "PARTIALLY_SETTLED" {
 			return apperrors.New(apperrors.CodeConflict, fmt.Sprintf("cannot release reservation in status %s", res.Status))

@@ -200,3 +200,41 @@ func TestPostgresNotificationPersistenceIdempotency(t *testing.T) {
 		}
 	}
 }
+
+func TestQueuedDuplicateSkippedAndDeadLetterTransitionsStatus(t *testing.T) {
+	st := newMemNotifStore()
+	pub := &capturePub{}
+	sender := &flakySender{}
+	proc := service.NewProcessor(st, pub, sender, sender, logger.New("notif-dlq-test", "info", io.Discard))
+
+	env, _ := events.NewEnvelope("risk.alert", "v1", "user-9", "c1", "", "order-service", map[string]any{
+		"user_id":  "user-9",
+		"reason":   "margin limit",
+		"severity": "WARNING",
+	})
+	if err := proc.HandleKafkaEvent(context.Background(), "trading.risk.alerts", "user-9", env); err != nil {
+		t.Fatalf("first HandleKafkaEvent: %v", err)
+	}
+	if len(pub.jobs) != 2 {
+		t.Fatalf("expected 2 queued jobs, got %d", len(pub.jobs))
+	}
+	// Redelivering Kafka event while notifications are still QUEUED must NOT double-enqueue RabbitMQ jobs.
+	if err := proc.HandleKafkaEvent(context.Background(), "trading.risk.alerts", "user-9", env); err != nil {
+		t.Fatalf("duplicate HandleKafkaEvent: %v", err)
+	}
+	if len(pub.jobs) != 2 {
+		t.Fatalf("expected duplicate QUEUED event not to re-enqueue jobs, got %d", len(pub.jobs))
+	}
+
+	raw, err := json.Marshal(pub.jobs[0].env)
+	if err != nil {
+		t.Fatalf("marshal job env: %v", err)
+	}
+	proc.RecordDeadLetter(context.Background(), "RABBITMQ", pub.jobs[0].key, raw, errors.New("max retries exhausted"))
+
+	var n domain.Notification
+	_ = json.Unmarshal(pub.jobs[0].env.Payload, &n)
+	if got := st.rows[n.ID].DeliveryStatus; got != domain.StatusDeadLettered {
+		t.Fatalf("expected DEAD_LETTERED status after RecordDeadLetter, got %s", got)
+	}
+}

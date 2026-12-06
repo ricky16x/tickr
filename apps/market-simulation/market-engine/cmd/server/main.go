@@ -120,11 +120,16 @@ func run() int {
 			case <-rootCtx.Done():
 				return
 			case batch := <-engine.Outbound():
+				if batch.Generation != engine.Generation() {
+					continue
+				}
 				snap := engine.StatusSnapshot()
-				if err := st.SaveBatch(rootCtx, snap, batch); err != nil {
+				if err := st.SaveBatchForGeneration(rootCtx, snap, batch, engine.Generation); err != nil {
 					log.Error("failed persisting tick batch", "tick_sequence", batch.TickSequence, "error", err)
 				}
-				pub.PublishBatch(rootCtx, batch)
+				if batch.Generation == engine.Generation() {
+					pub.PublishBatch(rootCtx, batch)
+				}
 			case sc := <-engine.ScenarioChanges():
 				pub.PublishScenarioChange(rootCtx, sc)
 			}

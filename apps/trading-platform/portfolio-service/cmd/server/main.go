@@ -173,10 +173,10 @@ func run() int {
 			ClientID:           serviceName + "-settlement",
 			Topics:             []string{"trading.trades.executed", "trading.orders.updated", "trading.orders.cancelled"},
 			Workers:            4,
-			MaxRetries:         3,
-			RetryBackoff:       100 * time.Millisecond,
+			MaxRetries:         5,
+			RetryBackoff:       500 * time.Millisecond,
 			MaxRetryBackoff:    15 * time.Second,
-			RetryUntilSuccess:  true,
+			RetryUntilSuccess:  false,
 			DeadLetterTopic:    "system.deadletter.events",
 			DeadLetterProducer: producer,
 			OnDeadLetter: func(c context.Context, topic, _ string, raw []byte, cause error) {

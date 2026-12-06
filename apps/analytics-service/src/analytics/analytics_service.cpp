@@ -4,9 +4,12 @@
 #include "risk/risk_metrics.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <openssl/rand.h>
 #include <set>
 #include <vector>
@@ -53,20 +56,49 @@ std::size_t parse_size_or(const Json::Value& v, const char* key, std::size_t def
   if (!v.isMember(key) || v[key].isNull()) {
     return def_val;
   }
-  if (!v[key].isNumeric() || v[key].asInt64() < 0) {
+  const auto& field = v[key];
+  if (field.isBool() || !field.isIntegral()) {
     throw AnalyticsValidationError(std::string("field '") + key + "' must be a non-negative integer");
   }
-  return static_cast<std::size_t>(v[key].asUInt64());
+  if (field.isInt64()) {
+    const auto s = field.asInt64();
+    if (s < 0) {
+      throw AnalyticsValidationError(std::string("field '") + key + "' must be a non-negative integer");
+    }
+    return static_cast<std::size_t>(s);
+  }
+  const auto u = field.asUInt64();
+  if (u > std::numeric_limits<std::size_t>::max()) {
+    throw AnalyticsValidationError(std::string("field '") + key + "' overflows size limit");
+  }
+  return static_cast<std::size_t>(u);
 }
 
 double parse_double_or(const Json::Value& v, const char* key, double def_val) {
   if (!v.isMember(key) || v[key].isNull()) {
     return def_val;
   }
-  if (!v[key].isNumeric()) {
+  if (v[key].isBool() || !v[key].isNumeric()) {
     throw AnalyticsValidationError(std::string("field '") + key + "' must be numeric");
   }
-  return v[key].asDouble();
+  const double out = v[key].asDouble();
+  if (!std::isfinite(out)) {
+    throw AnalyticsValidationError(std::string("field '") + key + "' must be finite");
+  }
+  return out;
+}
+
+void validate_market_param(const std::string& val, const char* field, bool allow_symbol_punct) {
+  if (val.empty() || val.size() > 64 || val.find("..") != std::string::npos) {
+    throw AnalyticsValidationError(std::string("invalid '") + field + "' parameter");
+  }
+  for (char raw : val) {
+    const auto ch = static_cast<unsigned char>(raw);
+    const bool ok = std::isalnum(ch) != 0 || (allow_symbol_punct && (ch == '.' || ch == '_' || ch == ':' || ch == '-'));
+    if (!ok) {
+      throw AnalyticsValidationError(std::string("field '") + field + "' contains invalid characters");
+    }
+  }
 }
 
 tickr::backtesting::StrategyConfig parse_strategy_config(const Json::Value& req) {
@@ -174,12 +206,14 @@ std::vector<tickr::market::Candle> AnalyticsCoordinator::resolve_candles(const J
   if (symbol.empty()) {
     throw AnalyticsValidationError("either 'candles' or 'symbol' must be provided");
   }
+  validate_market_param(symbol, "symbol", true);
   const std::string interval = req.get("interval", "1m").asString();
-  const auto limit = static_cast<std::int32_t>(parse_size_or(req, "limit", 250));
-  if (limit <= 0 || limit > 5000) {
+  validate_market_param(interval, "interval", false);
+  const std::size_t raw_limit = parse_size_or(req, "limit", 250);
+  if (raw_limit == 0 || raw_limit > 5000) {
     throw AnalyticsValidationError("'limit' must be between 1 and 5000");
   }
-  return market_data_.fetch_candles(symbol, interval, limit);
+  return market_data_.fetch_candles(symbol, interval, static_cast<std::int32_t>(raw_limit));
 }
 
 std::vector<double> AnalyticsCoordinator::resolve_prices(const Json::Value& req) const {

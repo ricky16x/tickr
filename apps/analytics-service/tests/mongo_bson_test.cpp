@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 #include <gtest/gtest.h>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -109,6 +110,18 @@ TEST(MongoClientIntegrationTest, PersistsStrictValidatedCollections) {
   rdoc.report_type = "BACKTEST_SUMMARY";
   rdoc.summary["best_run_id"] = cmp.best_run_id;
   EXPECT_NO_THROW(client.save_report(rdoc));
+}
+
+TEST(BsonCodecTest, ExtremeDatesAndNonFiniteInt64ConversionsAreSafe) {
+  EXPECT_EQ(tickr::persistence::BsonValue(std::numeric_limits<double>::quiet_NaN()).as_int64(-42), -42);
+  EXPECT_EQ(tickr::persistence::BsonValue(std::numeric_limits<double>::infinity()).as_int64(-42), -42);
+  EXPECT_EQ(tickr::persistence::BsonValue(1e25).as_int64(-42), -42);
+
+  tickr::persistence::BsonDocument doc;
+  doc.add("huge_date", tickr::persistence::BsonValue(tickr::persistence::BsonUtcDate{std::numeric_limits<std::int64_t>::max()}));
+  const auto j = doc.to_json();
+  EXPECT_TRUE(j["huge_date"].isString());
+  EXPECT_FALSE(j["huge_date"].asString().empty());
 }
 
 } // namespace

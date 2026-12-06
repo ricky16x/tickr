@@ -89,6 +89,23 @@ type claimedRow struct {
 	retryCount int
 }
 
+func durationToMillis(d time.Duration) int64 {
+	if ms := d.Milliseconds(); ms > 0 {
+		return ms
+	}
+	return 1
+}
+
+func (r *Relay) execPostPublish(ctx context.Context, query string, args ...any) (int64, error) {
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	tag, err := r.pool.Exec(dbCtx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // PublishPending claims up to batchSize ready outbox rows under an exclusive lease, preserving
 // strict FIFO ordering per partition_key, and publishes them to producer with bounded DLQ fallback.
 func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, batchSize int) (int, error) {
@@ -99,7 +116,7 @@ func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, ba
 		batchSize = r.cfg.BatchSize
 	}
 
-	leaseUntil := time.Now().UTC().Add(r.cfg.LeaseDuration)
+	leaseMs := durationToMillis(r.cfg.LeaseDuration)
 	claimQuery := fmt.Sprintf(`
 		WITH candidates AS (
 			SELECT o.id
@@ -113,6 +130,7 @@ func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, ba
 				FROM %s prev
 				WHERE prev.partition_key = o.partition_key
 				  AND prev.status IN ('PENDING', 'FAILED')
+				  AND prev.retry_count < $2
 				  AND (prev.created_at, prev.id) < (o.created_at, o.id)
 			  )
 			ORDER BY o.created_at ASC, o.id ASC
@@ -121,7 +139,7 @@ func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, ba
 		)
 		UPDATE %s o
 		SET locked_by = $3,
-		    locked_until = $4
+		    locked_until = NOW() + ($4 * INTERVAL '1 millisecond')
 		FROM candidates c
 		WHERE o.id = c.id
 		RETURNING o.id, o.event_id, o.topic, o.partition_key, o.event_type, o.aggregate_id, o.payload, o.retry_count`,
@@ -130,7 +148,7 @@ func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, ba
 
 	var claimed []claimedRow
 	err := database.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
-		rows, qErr := tx.Query(ctx, claimQuery, batchSize, r.cfg.MaxRetries, r.cfg.WorkerID, leaseUntil)
+		rows, qErr := tx.Query(ctx, claimQuery, batchSize, r.cfg.MaxRetries, r.cfg.WorkerID, leaseMs)
 		if qErr != nil {
 			return qErr
 		}
@@ -161,7 +179,15 @@ func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, ba
 		SET status = 'PENDING',
 		    retry_count = retry_count + 1,
 		    last_error = $3,
-		    next_attempt_at = $4,
+		    next_attempt_at = NOW() + ($4 * INTERVAL '1 millisecond'),
+		    locked_by = '',
+		    locked_until = NULL
+		WHERE id = $1 AND locked_by = $2`, r.cfg.Table)
+	markDeferSQL := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PENDING',
+		    last_error = $3,
+		    next_attempt_at = NOW() + ($4 * INTERVAL '1 millisecond'),
 		    locked_by = '',
 		    locked_until = NULL
 		WHERE id = $1 AND locked_by = $2`, r.cfg.Table)
@@ -178,31 +204,37 @@ func (r *Relay) PublishPending(ctx context.Context, producer *kafka.Producer, ba
 	for _, row := range claimed {
 		var env events.Envelope
 		if uErr := json.Unmarshal(row.payload, &env); uErr != nil {
-			r.sendToDLQ(ctx, producer, row, uErr)
-			_, _ = r.pool.Exec(ctx, markDeadLetterSQL, row.id, r.cfg.WorkerID, uErr.Error())
+			errMsg := uErr.Error()
+			if dlqErr := r.sendToDLQ(ctx, producer, row, uErr); dlqErr != nil {
+				errMsg = fmt.Sprintf("%s; dlq: %v", errMsg, dlqErr)
+			}
+			_, _ = r.execPostPublish(ctx, markDeadLetterSQL, row.id, r.cfg.WorkerID, errMsg)
 			continue
 		}
 		if pErr := producer.Publish(ctx, row.topic, row.partKey, env); pErr != nil {
 			nextAttempt := row.retryCount + 1
 			if nextAttempt >= r.cfg.MaxRetries {
-				r.sendToDLQ(ctx, producer, row, pErr)
-				_, _ = r.pool.Exec(ctx, markDeadLetterSQL, row.id, r.cfg.WorkerID, pErr.Error())
+				if dlqErr := r.sendToDLQ(ctx, producer, row, pErr); dlqErr != nil {
+					_, _ = r.execPostPublish(ctx, markDeferSQL, row.id, r.cfg.WorkerID, fmt.Sprintf("%s; dlq: %v", pErr.Error(), dlqErr), durationToMillis(r.cfg.MaxBackoff))
+					continue
+				}
+				_, _ = r.execPostPublish(ctx, markDeadLetterSQL, row.id, r.cfg.WorkerID, pErr.Error())
 				continue
 			}
 			delay := BackoffDuration(row.retryCount, r.cfg.BaseBackoff, r.cfg.MaxBackoff)
-			_, _ = r.pool.Exec(ctx, markRetrySQL, row.id, r.cfg.WorkerID, pErr.Error(), time.Now().UTC().Add(delay))
+			_, _ = r.execPostPublish(ctx, markRetrySQL, row.id, r.cfg.WorkerID, pErr.Error(), durationToMillis(delay))
 			continue
 		}
-		if tag, execErr := r.pool.Exec(ctx, markPublishedSQL, row.id, r.cfg.WorkerID); execErr == nil && tag.RowsAffected() == 1 {
+		if affected, execErr := r.execPostPublish(ctx, markPublishedSQL, row.id, r.cfg.WorkerID); execErr == nil && affected == 1 {
 			published++
 		}
 	}
 	return published, nil
 }
 
-func (r *Relay) sendToDLQ(ctx context.Context, producer *kafka.Producer, row claimedRow, cause error) {
+func (r *Relay) sendToDLQ(ctx context.Context, producer *kafka.Producer, row claimedRow, cause error) error {
 	if producer == nil || r.cfg.DeadLetterTopic == "" {
-		return
+		return nil
 	}
 	dlqEnv, err := events.NewEnvelope("system.deadletter.routed", "v1", row.aggID, "", row.eventID, "outbox-relay", map[string]any{
 		"outbox_table":        r.cfg.Table,
@@ -214,11 +246,11 @@ func (r *Relay) sendToDLQ(ctx context.Context, producer *kafka.Producer, row cla
 		"raw_payload":         string(row.payload),
 	})
 	if err != nil {
-		return
+		return err
 	}
 	dlqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = producer.Publish(dlqCtx, r.cfg.DeadLetterTopic, row.partKey, dlqEnv)
+	return producer.Publish(dlqCtx, r.cfg.DeadLetterTopic, row.partKey, dlqEnv)
 }
 
 // Run polls PublishPending continuously on interval until ctx is cancelled.

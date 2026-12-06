@@ -409,3 +409,55 @@ func TestSTPCancelsCrossingRemainderAndRollbackRestoresEvictedDedupeAndExpiredRe
 		t.Fatal("expected evicted fill-0 dedupe entry to be restored on Rollback")
 	}
 }
+
+func TestModifyValidationExpiredSelfCrossAndPriceTickFlag(t *testing.T) {
+	eng := matching.NewInstrumentEngine("NSE-SIM:RELIANCE", "NSE-SIM", "RELIANCE", "INR")
+	now := time.Now().UTC()
+
+	tickRes := eng.ApplyCommand(matching.Command{
+		CommandID: "tick-1", Type: matching.CmdPriceTick,
+		InstrumentID: "NSE-SIM:RELIANCE", LastPriceMinor: 10500, Now: now,
+	})
+	if !tickRes.Accepted || !tickRes.PriceUpdated {
+		t.Fatalf("expected PriceUpdated=true on last market price update, got %+v", tickRes)
+	}
+
+	eng.ApplyCommand(matching.Command{
+		CommandID: "s1", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ord-1", UserID: "user-1", AccountID: "acct-1",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 10000, Now: now,
+	})
+	badZero := eng.ApplyCommand(matching.Command{
+		CommandID: "m-zero", Type: matching.CmdModify, InstrumentID: "NSE-SIM:RELIANCE",
+		OrderID: "ord-1", Now: now,
+	})
+	if badZero.Accepted {
+		t.Fatal("expected zero price/qty modify to be rejected")
+	}
+	badNeg := eng.ApplyCommand(matching.Command{
+		CommandID: "m-neg", Type: matching.CmdModify, InstrumentID: "NSE-SIM:RELIANCE",
+		OrderID: "ord-1", PriceMinor: -10, Now: now,
+	})
+	if badNeg.Accepted {
+		t.Fatal("expected negative price modify to be rejected")
+	}
+
+	past := now.Add(-time.Minute)
+	eng.ApplyCommand(matching.Command{
+		CommandID: "self-exp-ask", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "ask-self-exp", UserID: "user-2", AccountID: "acct-2",
+		Side: orderbook.SideSell, OrderType: orderbook.OrderTypeLimit, Quantity: 4, PriceMinor: 10000,
+		ExpiresAt: &past, Now: now.Add(-2 * time.Minute),
+	})
+	bidSameUser := eng.ApplyCommand(matching.Command{
+		CommandID: "self-bid", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "bid-self", UserID: "user-2", AccountID: "acct-2",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 4, PriceMinor: 10200, Now: now,
+	})
+	if !bidSameUser.Accepted || bidSameUser.OrderStatus != matching.StatusOpen {
+		t.Fatalf("expected bid to accept when resting self ask is expired, got %+v", bidSameUser)
+	}
+}

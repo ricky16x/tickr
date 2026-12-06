@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,7 @@ type PersistedState struct {
 // PostgresStore persists ticks, candles, simulation config, sessions, and audit events.
 type PostgresStore struct {
 	pool *pgxpool.Pool
+	opMu sync.Mutex
 }
 
 // NewPostgresStore constructs a PostgresStore backed by pool.
@@ -120,6 +122,17 @@ func (s *PostgresStore) LoadState(ctx context.Context, tickIntervalFallback time
 
 // SaveBatch atomically persists generated ticks, candles, updated simulation config, and session states.
 func (s *PostgresStore) SaveBatch(ctx context.Context, snap sim.StatusSnapshot, batch sim.TickBatch) error {
+	return s.SaveBatchForGeneration(ctx, snap, batch, nil)
+}
+
+// SaveBatchForGeneration persists batch only if currentGen is nil or matches batch.Generation,
+// serialized against ResetWithEngine to prevent pre-reset ticks from leaking after TRUNCATE.
+func (s *PostgresStore) SaveBatchForGeneration(ctx context.Context, snap sim.StatusSnapshot, batch sim.TickBatch, currentGen func() uint64) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if currentGen != nil && batch.Generation != currentGen() {
+		return nil
+	}
 	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, t := range batch.Ticks {
 			if _, err := tx.Exec(ctx, `
@@ -137,6 +150,10 @@ func (s *PostgresStore) SaveBatch(ctx context.Context, snap sim.StatusSnapshot, 
 		}
 
 		for _, c := range batch.Candles {
+			volDelta := c.DeltaVolume
+			if volDelta == 0 && c.TickCount == 1 {
+				volDelta = c.Volume
+			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO candles (
 					exchange_id, symbol, interval_code, open_time,
@@ -150,7 +167,7 @@ func (s *PostgresStore) SaveBatch(ctx context.Context, snap sim.StatusSnapshot, 
 					volume = candles.volume + EXCLUDED.volume,
 					tick_count = candles.tick_count + 1`,
 				c.ExchangeID, c.Symbol, c.Interval, c.OpenTime,
-				c.OpenMinor, c.HighMinor, c.LowMinor, c.CloseMinor, c.Volume, 1,
+				c.OpenMinor, c.HighMinor, c.LowMinor, c.CloseMinor, volDelta, 1,
 			); err != nil {
 				return fmt.Errorf("upsert candle %s/%s: %w", c.Symbol, c.Interval, err)
 			}
@@ -223,6 +240,23 @@ func (s *PostgresStore) RecordEvent(ctx context.Context, eventType, exchangeID, 
 
 // ResetHistory clears historical ticks/candles when an administrator resets the simulation.
 func (s *PostgresStore) ResetHistory(ctx context.Context, snap sim.StatusSnapshot) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	return s.resetHistoryLocked(ctx, snap)
+}
+
+// ResetWithEngine atomically resets engine state and truncates Postgres history while serialized against SaveBatchForGeneration.
+func (s *PostgresStore) ResetWithEngine(ctx context.Context, resetFn func() sim.StatusSnapshot) (sim.StatusSnapshot, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	snap := resetFn()
+	if err := s.resetHistoryLocked(ctx, snap); err != nil {
+		return snap, err
+	}
+	return snap, nil
+}
+
+func (s *PostgresStore) resetHistoryLocked(ctx context.Context, snap sim.StatusSnapshot) error {
 	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `TRUNCATE TABLE price_ticks, candles`); err != nil {
 			return fmt.Errorf("truncate ticks/candles: %w", err)

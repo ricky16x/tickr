@@ -75,7 +75,9 @@ func (a *candleAggregator) recordTick(t Tick) []Candle {
 			cur.Volume += t.Volume
 			cur.TickCount++
 		}
-		updated = append(updated, *cur)
+		snap := *cur
+		snap.DeltaVolume = t.Volume
+		updated = append(updated, snap)
 	}
 	return updated
 }

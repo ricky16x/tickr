@@ -8,6 +8,7 @@ import (
 	apperrors "tickr/pkg/errors"
 	commonv1 "tickr/shared/gen/go/common/v1"
 	portfoliov1 "tickr/shared/gen/go/portfolio/v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -189,7 +190,13 @@ func (s *GRPCServer) ReserveSecurities(ctx context.Context, req *portfoliov1.Res
 }
 
 func (s *GRPCServer) ReleaseSecurities(ctx context.Context, req *portfoliov1.ReleaseSecuritiesRequest) (*portfoliov1.ReleaseSecuritiesResponse, error) {
-	if err := s.coord.ReleaseSecurities(ctx, req.GetReservationId(), req.GetQuantity(), req.GetExpire()); err != nil {
+	var idempKey string
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vals := md.Get("x-idempotency-key"); len(vals) > 0 {
+			idempKey = vals[0]
+		}
+	}
+	if err := s.coord.ReleaseSecuritiesWithIdempotency(ctx, idempKey, req.GetReservationId(), req.GetQuantity(), req.GetExpire()); err != nil {
 		return nil, apperrors.ToGRPCError(err)
 	}
 	return &portfoliov1.ReleaseSecuritiesResponse{Released: true}, nil
