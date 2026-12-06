@@ -7,7 +7,7 @@
   --color-line: #1e2631;
   --color-fg: #d7dee8;
   --color-fg-dim: #8591a3;
-  --color-fg-faint: #76839a; /* >=4.5:1 on surface/canvas (was #5b6677 at 3.17:1) */
+  --color-fg-faint: #76839a;
   --color-up: #2db57a;
   --color-down: #e5534b;
   --color-accent: #5b8def;
@@ -37,34 +37,104 @@ body {
 .down { color: var(--color-down); }
 .flat { color: var(--color-fg-dim); }
 
-/* Panes: 1px hairline rules, no shadows, no gradients */
+/* Panes: 1px hairline rules, clean elevation */
 .pane { background: var(--color-surface); border: 1px solid var(--color-line); min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.pane-h { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-bottom: 1px solid var(--color-line); color: var(--color-fg-dim); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; flex: none; }
+.pane-h { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-bottom: 1px solid var(--color-line); color: var(--color-fg-dim); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; flex: none; user-select: none; }
 .pane-b { flex: 1; min-height: 0; overflow: auto; }
+
+/* Draggable splitters for resizing trading panels */
+.splitter-h {
+  position: relative;
+  height: 6px;
+  cursor: row-resize;
+  background: var(--color-canvas);
+  border-top: 1px solid var(--color-line);
+  border-bottom: 1px solid var(--color-line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  transition: background-color 60ms linear;
+}
+.splitter-h::after {
+  content: "";
+  width: 36px;
+  height: 2px;
+  background: var(--color-fg-faint);
+  opacity: 0.45;
+}
+.splitter-h:hover, .splitter-h[data-active="true"] { background: #141d2b; }
+.splitter-h:hover::after, .splitter-h[data-active="true"]::after { background: var(--color-accent); opacity: 1; }
+
+.splitter-v {
+  position: relative;
+  width: 6px;
+  cursor: col-resize;
+  background: var(--color-canvas);
+  border-left: 1px solid var(--color-line);
+  border-right: 1px solid var(--color-line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  transition: background-color 60ms linear;
+}
+.splitter-v::after {
+  content: "";
+  width: 2px;
+  height: 36px;
+  background: var(--color-fg-faint);
+  opacity: 0.45;
+}
+.splitter-v:hover, .splitter-v[data-active="true"] { background: #141d2b; }
+.splitter-v:hover::after, .splitter-v[data-active="true"]::after { background: var(--color-accent); opacity: 1; }
 
 /* Data tables: fixed row height, right-aligned numerics */
 .tbl { width: 100%; border-collapse: collapse; }
-.tbl th { position: sticky; top: 0; background: var(--color-surface); color: var(--color-fg-faint); font-weight: 500; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; text-align: left; height: 24px; padding: 0 8px; border-bottom: 1px solid var(--color-line); white-space: nowrap; user-select: none; }
+.tbl th { position: sticky; top: 0; background: var(--color-surface); color: var(--color-fg-faint); font-weight: 500; font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; text-align: left; height: 24px; padding: 0 8px; border-bottom: 1px solid var(--color-line); white-space: nowrap; user-select: none; touch-action: manipulation; }
 .tbl th.r, .tbl td.r { text-align: right; }
 .tbl td { height: 24px; padding: 0 8px; border-bottom: 1px solid #141a22; white-space: nowrap; }
 .tbl tbody tr:hover { background: var(--color-raised); }
 .tbl tr[aria-selected="true"] { background: #17202c; }
 .tbl th[role="button"] { cursor: pointer; }
+.tbl th[role="button"]:active { background: #18212d; }
 
-/* Controls: instant feedback only (<=75ms) */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 24px; padding: 0 10px; border: 1px solid var(--color-line); background: var(--color-raised); color: var(--color-fg); font-size: 11.5px; cursor: pointer; transition: background-color 50ms linear; }
-.btn:hover:not(:disabled) { background: #1b2430; }
-.btn:active:not(:disabled) { background: #222d3b; }
+/* Controls: 0ms active press feedback and zero tap delay */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line);
+  background: var(--color-raised);
+  color: var(--color-fg);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: background-color 45ms ease-out, border-color 45ms ease-out;
+}
+.btn:hover:not(:disabled) { background: #1d2735; border-color: #2c3849; }
+.btn:active:not(:disabled) { background: #263345; border-color: #3f526b; transform: translateY(0.5px); transition-duration: 0ms; }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn-buy { background: #123d2b; border-color: #1f6a4b; color: #8be0b9; }
-.btn-buy:hover:not(:disabled) { background: #17513a; }
+.btn-buy:hover:not(:disabled) { background: #17513a; border-color: #298b63; }
+.btn-buy:active:not(:disabled) { background: #1d6447; }
 .btn-sell { background: #43201f; border-color: #7a3431; color: #f0a5a0; }
-.btn-sell:hover:not(:disabled) { background: #562827; }
+.btn-sell:hover:not(:disabled) { background: #562827; border-color: #9e433f; }
+.btn-sell:active:not(:disabled) { background: #66302f; }
 .btn-primary { background: #1d3358; border-color: #2e4f8a; color: #b9d0fb; }
-.btn-primary:hover:not(:disabled) { background: #24407008; background: #243f6b; }
+.btn-primary:hover:not(:disabled) { background: #243f6b; border-color: #3e67af; }
+.btn-primary:active:not(:disabled) { background: #2b4c80; }
 .btn-seg[aria-pressed="true"] { background: #1d2a3d; border-color: #35507a; color: #cfe0ff; }
+.btn-chip { height: 20px; padding: 0 6px; font-size: 10.5px; background: var(--color-canvas); color: var(--color-fg-dim); }
+.btn-chip:hover:not(:disabled) { background: #161d27; color: var(--color-fg); }
 
-.field { height: 24px; width: 100%; background: var(--color-canvas); border: 1px solid var(--color-line); color: var(--color-fg); padding: 0 6px; font-size: 12px; }
+.field { height: 24px; width: 100%; background: var(--color-canvas); border: 1px solid var(--color-line); color: var(--color-fg); padding: 0 6px; font-size: 12px; transition: border-color 45ms ease-out; }
 .field:focus { border-color: var(--color-accent); outline: none; }
 .field[aria-invalid="true"] { border-color: var(--color-down); }
 textarea.field { height: auto; }
@@ -80,8 +150,20 @@ label.lbl { display: block; color: var(--color-fg-faint); font-size: 10.5px; tex
 .badge.bad { color: var(--color-down); border-color: #6b2c29; }
 .badge.warn { color: var(--color-warn); border-color: #6a5320; }
 
-.depth-row { position: relative; display: grid; grid-template-columns: 1fr 1fr 1fr; height: 20px; align-items: center; padding: 0 8px; cursor: pointer; }
-.depth-row:hover { outline: 1px solid var(--color-line); }
+.depth-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  height: 21px;
+  align-items: center;
+  padding: 0 8px;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: background-color 35ms linear;
+}
+.depth-row:hover { outline: 1px solid #2b384a; background: rgba(255, 255, 255, 0.03); }
+.depth-row:active { background: rgba(91, 141, 239, 0.14); transition-duration: 0ms; }
 .depth-bar { position: absolute; top: 1px; bottom: 1px; right: 0; opacity: .22; pointer-events: none; }
 
 @media (prefers-reduced-motion: reduce) { .flash-up, .flash-down { animation: none; } }

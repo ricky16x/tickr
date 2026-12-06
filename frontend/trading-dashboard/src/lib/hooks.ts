@@ -1,0 +1,275 @@
+"use client";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { LiveQuote, RawCandle, TapeEntry } from "@/types";
+import { useAuth } from "./auth";
+import {
+  books,
+  liveCandles,
+  ManagedSocket,
+  privateEvents,
+  quotes,
+  resetPrivateEvents,
+  type SocketStats,
+  startPrivateFeeds,
+  stopPrivateFeeds,
+  subscribeMarket,
+  tape,
+  type PrivateEventsState,
+} from "./ws";
+
+export interface FetchState<T> {
+  data: T | null;
+  error: (Error & { status?: number }) | null;
+  loading: boolean;
+  reload: () => void;
+}
+
+/**
+ * Fetch hook with AbortController cancellation. `fn(signal)` is re-run when `deps`
+ * change; a stale in-flight request is aborted so rapid symbol switches never race.
+ */
+export function useFetch<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  deps: readonly unknown[],
+  { enabled = true, refreshMs = 0 }: { enabled?: boolean; refreshMs?: number } = {},
+): FetchState<T> {
+  const [state, setState] = useState<{ data: T | null; error: (Error & { status?: number }) | null; loading: boolean }>({
+    data: null,
+    error: null,
+    loading: enabled,
+  });
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+
+  useEffect(() => {
+    if (!enabled) {
+      setState({ data: null, error: null, loading: false });
+      return;
+    }
+    const ac = new AbortController();
+    setState((s) => ({ ...s, loading: true }));
+    fnRef
+      .current(ac.signal)
+      .then((data) => {
+        if (!ac.signal.aborted) setState({ data, error: null, loading: false });
+      })
+      .catch((error: unknown) => {
+        const err = error as Error & { status?: number };
+        if (ac.signal.aborted || err?.name === "AbortError") return;
+        setState((s) => ({ data: s.data, error: err, loading: false }));
+      });
+    return () => ac.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, tick, ...deps]);
+
+  useEffect(() => {
+    if (!refreshMs || !enabled) return;
+    const id = setInterval(reload, refreshMs);
+    return () => clearInterval(id);
+  }, [refreshMs, enabled, reload]);
+
+  return { ...state, reload };
+}
+
+const noopSub = () => () => {};
+
+export function useQuote(symbol?: string): LiveQuote | undefined {
+  return useSyncExternalStore(
+    useCallback((l) => (symbol ? quotes.subscribeKey(symbol, l) : noopSub()), [symbol]),
+    () => (symbol ? quotes.get(symbol) : undefined),
+    () => undefined,
+  );
+}
+
+export function useBook(symbol?: string): Record<string, unknown> | undefined {
+  return useSyncExternalStore(
+    useCallback((l) => (symbol ? books.subscribeKey(symbol, l) : noopSub()), [symbol]),
+    () => (symbol ? books.get(symbol) : undefined),
+    () => undefined,
+  );
+}
+
+export function useTape(symbol?: string): TapeEntry[] | undefined {
+  return useSyncExternalStore(
+    useCallback((l) => (symbol ? tape.subscribeKey(symbol, l) : noopSub()), [symbol]),
+    () => (symbol ? tape.get(symbol) : undefined),
+    () => undefined,
+  );
+}
+
+export function useLiveCandle(symbol?: string, interval?: string): RawCandle | undefined {
+  const key = `${symbol ?? ""}|${interval ?? ""}`;
+  return useSyncExternalStore(
+    useCallback((l) => (symbol && interval ? liveCandles.subscribeKey(key, l) : noopSub()), [key, symbol, interval]),
+    () => (symbol && interval ? liveCandles.get(key) : undefined),
+    () => undefined,
+  );
+}
+
+/** Subscribe the market socket to channel/symbol(s) while mounted. */
+export function useMarketSubscription(channel: string, symbols?: string[]): void {
+  const key = (symbols || []).join(",");
+  useEffect(() => {
+    const offs = (key ? key.split(",") : []).map((s) => subscribeMarket(channel, s));
+    return () => offs.forEach((o) => o());
+  }, [channel, key]);
+}
+
+const IDLE_STATS: SocketStats = { state: "idle", lastMessageAt: 0, msgPerSec: 0, reconnects: 0, lastBatch: 0 };
+
+export function useSocketStats(socket: ManagedSocket): SocketStats {
+  return useSyncExternalStore(socket.stats.subscribe, socket.stats.get, () => IDLE_STATS);
+}
+
+export function usePrivateEvents(): PrivateEventsState {
+  return useSyncExternalStore(privateEvents.subscribe, privateEvents.get, privateEvents.get);
+}
+
+/** Start authenticated order/portfolio sockets while signed in; stop and clear on sign-out. */
+export function usePrivateFeeds(): void {
+  const { accessToken, user } = useAuth();
+  const uid = user?.id ?? null;
+  useEffect(() => {
+    if (accessToken) {
+      startPrivateFeeds();
+    } else {
+      stopPrivateFeeds();
+      resetPrivateEvents();
+    }
+  }, [accessToken, uid]);
+}
+
+/**
+ * Re-run `reload` when private events of a family arrive (WS is the invalidation
+ * signal; the REST endpoint stays the source of truth). Throttled to ~4/s.
+ */
+export function useReloadOnEvents(family: "orders" | "portfolio", reload: () => void): void {
+  const ev = usePrivateEvents();
+  const n = ev[family];
+  const lastCount = useRef(n);
+  const lastRunAt = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
+  useEffect(() => {
+    if (n === lastCount.current) return;
+    lastCount.current = n;
+    const elapsed = Date.now() - lastRunAt.current;
+    if (elapsed >= 250) {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+      lastRunAt.current = Date.now();
+      reloadRef.current();
+    } else if (!timer.current) {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        lastRunAt.current = Date.now();
+        reloadRef.current();
+      }, 250 - elapsed);
+    }
+  }, [n]);
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+}
+
+export function useNow(ms = 1000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(id);
+  }, [ms]);
+  return now;
+}
+
+/** Register a global keyboard shortcut ignoring typing contexts unless `allowInInput`. */
+export function useHotkey(
+  key: string,
+  handler: (ev: KeyboardEvent) => void,
+  { allowInInput = false }: { allowInInput?: boolean } = {},
+): void {
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable;
+      if (typing && !allowInInput) return;
+      if (e.key.toLowerCase() === key.toLowerCase()) ref.current(e);
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [key, allowInInput]);
+}
+
+const LS = "tickr.watchlists.v1";
+
+export function useLocalJSON<T>(key: string, initial: T): [T, (updater: T | ((prev: T) => T)) => void] {
+  const [v, setV] = useState<T>(initial);
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(key);
+      setV(raw ? (JSON.parse(raw) as T) : initialRef.current);
+    } catch {
+      setV(initialRef.current);
+    }
+  }, [key]);
+
+  const setAndPersist = useCallback(
+    (updater: T | ((prev: T) => T)) => {
+      setV((prev) => {
+        const next = typeof updater === "function" ? (updater as (p: T) => T)(prev) : updater;
+        try {
+          window.localStorage.setItem(key, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    },
+    [key],
+  );
+
+  return [v, setAndPersist];
+}
+export { LS as WATCHLIST_KEY };
+
+/** Value that updates at most once per `ms` (trailing edge) to cap refetch rates. */
+export function useThrottled<T>(value: T, ms: number): T {
+  const [v, setV] = useState<T>(value);
+  const last = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    const wait = ms - (Date.now() - last.current);
+    if (timer.current) clearTimeout(timer.current);
+    if (wait <= 0) {
+      last.current = Date.now();
+      setV(value);
+    } else {
+      timer.current = setTimeout(() => {
+        last.current = Date.now();
+        setV(value);
+      }, wait);
+    }
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [value, ms]);
+  return v;
+}
+
+/** Re-renders on any quote change; returns the live Map (symbol -> quote). */
+export function useAllQuotes(): Map<string, LiveQuote> {
+  useSyncExternalStore(quotes.subscribeAny, quotes.version, () => 0);
+  return quotes.all();
+}

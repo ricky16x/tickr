@@ -2,7 +2,7 @@
 
 **Every Tick. Every Trade. Every System.**
 
-TICKR is a polyglot, local-first distributed market simulation and paper trading platform built with **Go**, **C++20**, and **Next.js (JavaScript)**, backed by **PostgreSQL**, **MongoDB**, **Redis**, **Apache Kafka**, and **RabbitMQ**, with integrated **Prometheus**, **Grafana**, and **OpenTelemetry / Jaeger** observability.
+TICKR is a polyglot, local-first distributed market simulation and paper trading platform built with **Go**, **C++20**, and **Next.js (TypeScript)**, backed by **PostgreSQL**, **MongoDB**, **Redis**, **Apache Kafka**, and **RabbitMQ**, with integrated **Prometheus**, **Grafana**, and **OpenTelemetry / Jaeger** observability.
 
 > **Simulation Disclaimer:** TICKR operates exclusively on internally generated synthetic market data and virtual balances (`INR` and `USD`). It does not connect to external stock exchanges, brokerages, or live financial feeds.
 
@@ -29,7 +29,7 @@ TICKR is a polyglot, local-first distributed market simulation and paper trading
 - **`analytics-service`** (`HTTP :8091`): Native C++20 engine implementing technical indicators (`SMA`, `EMA`, `RSI`, `MACD`, Bollinger Bands), risk metrics (`Sharpe`, `Sortino`, `VaR`, max drawdown, correlation, VWAP, regime classification), strategy backtesting (`MA_CROSSOVER`, `RSI_MEAN_REVERSION`), Sharpe-ranked strategy comparisons, and OpenSSL `SCRAM-SHA-256` / `OP_MSG` BSON persistence into MongoDB (`tickr_analytics`).
 
 ### 4. Web Trading Workstation (`frontend/trading-dashboard/`)
-- **Trading Dashboard** (`HTTP :3000`): Next.js (App Router, JavaScript) institutional trading workstation built with Tailwind CSS and hardware-accelerated `lightweight-charts` canvas rendering across `/overview`, `/markets`, `/trading`, `/portfolio`, `/orders`, `/watchlists`, `/strategy-lab`, `/admin`, and `/observatory`. Refer to [docs/frontend/README.md](docs/frontend/README.md).
+- **Trading Dashboard** (`HTTP :3000`): Next.js 15 (App Router, strict TypeScript) institutional trading workstation built with Tailwind CSS and hardware-accelerated `lightweight-charts` canvas rendering across `/overview`, `/markets`, `/trading` (with draggable pane resizing, live `MA` overlay, and `Trading Info` guide), `/portfolio`, `/orders`, `/watchlists`, `/strategy-lab`, `/admin`, and `/observatory`. Refer to [docs/frontend/README.md](docs/frontend/README.md).
 
 ### 5. Shared Libraries & Deployment Tooling
 - `pkg/`: Shared Go infrastructure packages (`auth`, `config`, `logger`, `errors`, `events`, `money`, `database`, `redis`, `kafka`, `rabbitmq`, `tracing`, `metrics`, `health`, `testutil`, `cmd/dlqredrive`).

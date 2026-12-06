@@ -17,7 +17,7 @@ TICKR is structured around strict separation between market simulation, core tra
    - **`portfolio-service`** (`HTTP :8089`, `gRPC :9089`): Idempotent BUY/SELL trade & partial-fill settlement (`trade_settlements`), fixed-point average cost & realized/unrealized P&L (`positions`), historical valuation snapshots (`portfolio_snapshots`), transactional outbox (`portfolio_outbox`), Kafka consumers, RabbitMQ background workers, rebuildable Redis cache, and reconciliation.
    - **`notification-service`** (`HTTP :8090`): Kafka consumer dispatching idempotent `EMAIL`/`PUSH` notification jobs via RabbitMQ with retry/DLX routing and PostgreSQL audit persistence (`notifications`, `deadletter_records`).
    - **`analytics-service`** (C++20, `HTTP :8091`): Technical indicators (`SMA`, `EMA`, `RSI`, `MACD`, Bollinger Bands), statistical/risk metrics (`Sharpe`, `Sortino`, `VaR`, max drawdown, correlation, VWAP, regime classification), strategy backtesting (`MA_CROSSOVER`, `RSI_MEAN_REVERSION`) and ranking, read-only `market-data-api` candle fetcher, and native BSON/`OP_MSG` (`SCRAM-SHA-256`) persistence into MongoDB `tickr_analytics`.
-   - **`trading-dashboard`** (Next.js / JavaScript, `HTTP :3000`): Interactive trading workstation communicating exclusively through `api-gateway` REST/WebSocket interfaces (and `market-admin-service` for operator controls).
+   - **`trading-dashboard`** (Next.js 15 / React 19 / TypeScript, `HTTP :3000`): Interactive resizable trading workstation with live Moving Point Average charting communicating exclusively through `api-gateway` REST/WebSocket interfaces (and `market-admin-service` for operator controls).
 
 ## Shared Engineering Infrastructure (`pkg/` and `shared/`)
 

@@ -12,6 +12,7 @@ dist/
 # Partner/handoff specification files kept outside git
 INTRODUCTION.md
 INSTRUCTIONS.md
+HOWTOUSE.md
 sharable.txt
 HANDOFF_PHASE_9_10.md
 

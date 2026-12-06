@@ -12,7 +12,7 @@ TICKR spans distributed backend microservices, low-overhead numerical backtestin
 Use a single monorepo organized into:
 - Go workspace (`go.work`) covering `pkg/` and microservices in `apps/market-simulation/` and `apps/trading-platform/`.
 - C++20 CMake project in `apps/analytics-service/` with GoogleTest/CTest and sanitizers.
-- Next.js + React + Strict JavaScript npm workspace in `frontend/trading-dashboard/`.
+- Next.js 15 + React 19 + strict TypeScript (`strict: true`) npm workspace in `frontend/trading-dashboard/`.
 - Shared Protocol Buffer and event contracts in `shared/`.
 
 ## Consequences

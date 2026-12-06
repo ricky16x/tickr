@@ -42,7 +42,7 @@ offline. **No external penetration test was performed**, and nothing here was ex
   concatenation found none.
 * **XSS surface (frontend)**: no `dangerouslySetInnerHTML`, `innerHTML` or `eval`; all backend strings are rendered as React text.
 * **Money integrity**: authoritative amounts are integer minor units end to end; the UI parses decimal strings with `BigInt` and never
-  does float arithmetic on balances, prices or P&L (`src/lib/money.js`, unit-tested).
+  does float arithmetic on balances, prices or P&L (`src/lib/money.ts`, unit-tested).
 
 ## Findings in detail
 
