@@ -295,9 +295,15 @@ func (b *Book) restoreRemovedOrder(ord *RestingOrder, nextOrderID string) {
 	b.index[ord.OrderID] = orderRef{side: ord.Side, level: lvl, elem: elem}
 }
 
-// ConsumeRestingFill reduces a resting user order's remaining quantity after a trade
+// ConsumeRestingFill reduces a resting user order's remaining quantity after a trade at ord.PriceMinor
 // and removes it cleanly when completely filled.
 func (b *Book) ConsumeRestingFill(orderID string, fillQty int64) (*RestingOrder, bool) {
+	return b.ConsumeRestingFillAt(orderID, fillQty, 0)
+}
+
+// ConsumeRestingFillAt reduces a resting user order's remaining quantity after a trade at execPriceMinor
+// (falling back to ord.PriceMinor if execPriceMinor <= 0) and removes it cleanly when completely filled.
+func (b *Book) ConsumeRestingFillAt(orderID string, fillQty, execPriceMinor int64) (*RestingOrder, bool) {
 	ref, ok := b.index[orderID]
 	if !ok || fillQty <= 0 {
 		return nil, false
@@ -324,9 +330,13 @@ func (b *Book) ConsumeRestingFill(orderID string, fillQty int64) (*RestingOrder,
 			})
 		}
 	}
+	px := ord.PriceMinor
+	if execPriceMinor > 0 {
+		px = execPriceMinor
+	}
 	ord.FilledQuantity += fillQty
 	ord.RemainingQuantity -= fillQty
-	ord.CumulativeNotional += ord.PriceMinor * fillQty
+	ord.CumulativeNotional += px * fillQty
 	ref.level.totalQty -= fillQty
 
 	if ord.RemainingQuantity == 0 {

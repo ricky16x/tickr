@@ -183,6 +183,13 @@ func (s *PostgresStore) SaveBatchForGeneration(ctx context.Context, snap sim.Sta
 				return fmt.Errorf("update session %s: %w", sc.ExchangeID, err)
 			}
 		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE market_sessions
+			SET logical_time = $1, updated_at = NOW()`,
+			snap.LogicalTime,
+		); err != nil {
+			return fmt.Errorf("update session clocks: %w", err)
+		}
 
 		if _, err := tx.Exec(ctx, `
 			UPDATE simulation_configs
@@ -288,6 +295,9 @@ func (s *PostgresStore) resetHistoryLocked(ctx context.Context, snap sim.StatusS
 			snap.PRNGSeed, snap.TickSequence, snap.LogicalTime,
 		); err != nil {
 			return fmt.Errorf("reset simulation_configs: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE market_sessions SET logical_time = $1, updated_at = NOW()`, snap.LogicalTime); err != nil {
+			return fmt.Errorf("reset market_sessions clock: %w", err)
 		}
 		return nil
 	})

@@ -21,7 +21,7 @@ export default function AdminPage() {
   const [shockErr, setShockErr] = useState<Record<string, string>>({});
   const [confirmReset, setConfirmReset] = useState(false);
   const instQ = useFetch((s) => api.instruments({}, s), []);
-  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 2000 });
+  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 1000 });
   const list = instQ.data?.instruments ?? [];
   const sessions = sessionsQ.data?.sessions ?? [];
 
@@ -35,7 +35,7 @@ export default function AdminPage() {
   const [authPaused, setAuthPaused] = useState(false);
   const status = useFetch<AdminSimulationStatus>((s) => adminRequest("/status", { key: activeKey, signal: s }), [activeKey], {
     enabled: !!activeKey,
-    refreshMs: authPaused ? 0 : 2000,
+    refreshMs: authPaused ? 0 : 1000,
   });
   const st = status.data;
 
@@ -272,7 +272,7 @@ export default function AdminPage() {
                 </label>
                 <input
                   id="ad-speed"
-                  className="field num !w-28"
+                  className="field num !text-left !w-28"
                   inputMode="decimal"
                   value={speed}
                   onChange={(e) => setSpeed(e.target.value)}
@@ -385,7 +385,7 @@ export default function AdminPage() {
               </label>
               <input
                 id="sh-bps"
-                className="field num"
+                className="field num !text-left"
                 inputMode="numeric"
                 value={shock.shock_bps}
                 onChange={(e) => setShock({ ...shock, shock_bps: e.target.value })}

@@ -916,9 +916,11 @@ func (e *InstrumentEngine) matchRestingSideWithSynthetic(
 			return
 		}
 		fillQty := min(ord.RemainingQuantity, syn.Quantity)
-		execPrice := ord.PriceMinor
+		// Execute at the crossing synthetic price so a downward shock fills resting buys at the dumped ask (price improvement)
+		// and an upward rally fills resting sells at the elevated bid.
+		execPrice := syn.PriceMinor
 		e.book.ConsumeSynthetic(synSide, 0, fillQty)
-		updatedOrd, consumed := e.book.ConsumeRestingFill(ord.OrderID, fillQty)
+		updatedOrd, consumed := e.book.ConsumeRestingFillAt(ord.OrderID, fillQty, execPrice)
 		if !consumed {
 			return
 		}

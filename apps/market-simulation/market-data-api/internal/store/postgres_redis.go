@@ -403,7 +403,8 @@ func (s *PostgresRedisStore) GetSessions(ctx context.Context, exchangeID string)
 		SELECT m.exchange_id, m.timezone,
 		       TO_CHAR(m.session_open, 'HH24:MI:SS'),
 		       TO_CHAR(m.session_close, 'HH24:MI:SS'),
-		       ms.state, ms.logical_time
+		       ms.state,
+		       COALESCE((SELECT sc.logical_time FROM simulation_configs sc WHERE sc.id = 'default'), ms.logical_time)
 		FROM market_sessions ms
 		JOIN markets m ON m.exchange_id = ms.exchange_id
 		WHERE ($1 = '' OR m.exchange_id = $1)

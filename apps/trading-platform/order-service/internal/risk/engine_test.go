@@ -104,10 +104,23 @@ func TestRiskEngineChecks(t *testing.T) {
 		t.Fatal("expected forbidden ownership error")
 	}
 
-	// 7. Huge limit price cannot overflow diff*10000 price-band arithmetic
+	// 7. Deep discount BUY LIMIT (e.g. 1100 when market is 1750) is allowed under DefaultPolicy
+	deepDipSpec := baseSpec
+	deepDipSpec.BasePriceMinor = 175000
+	deepEng := risk.NewEngine(risk.DefaultPolicy(), stubAccountReader{baseAcct}, stubMarketReader{deepDipSpec, "OPEN", 175000}, stubLedger{5000000}, stubSec{100, 0})
+	if _, err := deepEng.CheckOrder(context.Background(), domain.SubmitInput{
+		UserID: "u1", AccountID: "acct-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE",
+		Side: "BUY", OrderType: "LIMIT", Quantity: 5, LimitPriceMinor: 110000, IdempotencyKey: "k-deep",
+	}); err != nil {
+		t.Fatalf("expected deep discount BUY LIMIT 1100 at 1750 market to be accepted, got err=%v", err)
+	}
+
+	// 8. Huge limit price cannot overflow diff*10000 price-band arithmetic when deviation band is enabled
 	smallRefSpec := baseSpec
 	smallRefSpec.TickSizeMinor = 1
-	bandEng := risk.NewEngine(risk.DefaultPolicy(), stubAccountReader{baseAcct}, stubMarketReader{smallRefSpec, "OPEN", 1}, stubLedger{5000000}, stubSec{100, 0})
+	bandPolicy := risk.DefaultPolicy()
+	bandPolicy.MaxLimitDeviationBPS = 5000
+	bandEng := risk.NewEngine(bandPolicy, stubAccountReader{baseAcct}, stubMarketReader{smallRefSpec, "OPEN", 1}, stubLedger{5000000}, stubSec{100, 0})
 	if _, err := bandEng.CheckOrder(context.Background(), domain.SubmitInput{
 		UserID: "u1", AccountID: "acct-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE",
 		Side: "SELL", OrderType: "LIMIT", Quantity: 1, LimitPriceMinor: 1_000_000_000_000_000, IdempotencyKey: "k7",
@@ -115,7 +128,7 @@ func TestRiskEngineChecks(t *testing.T) {
 		t.Fatal("expected huge limit price to be rejected by overflow-safe price-band check")
 	}
 
-	// 8. SELL notional multiplication overflow is rejected instead of skipped
+	// 9. SELL notional multiplication overflow is rejected instead of skipped
 	bigHoldEng := risk.NewEngine(risk.DefaultPolicy(), stubAccountReader{baseAcct}, stubMarketReader{smallRefSpec, "OPEN", 1_000_000_000_00}, stubLedger{5000000}, stubSec{200_000_000, 0})
 	if _, err := bigHoldEng.CheckOrder(context.Background(), domain.SubmitInput{
 		UserID: "u1", AccountID: "acct-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE",

@@ -24,7 +24,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, M
 function QuoteStrip({ instrument }: { instrument: { symbol: string; name?: string } | null }) {
   const live = useQuote(instrument?.symbol);
   const rest = useFetch((s) => api.quote(instrument!.symbol, s), [instrument?.symbol], { enabled: !!instrument });
-  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 3000 });
+  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 1000 });
   const q = rest.data?.quote;
   const last = live?.last ?? (q ? (q.last_price ?? minorToDecimal(q.last_price_minor)) : undefined);
   const bid = live?.bid ?? (q ? (q.bid_price ?? minorToDecimal(q.bid_price_minor ?? q.bid_minor)) : undefined);
@@ -113,7 +113,7 @@ function RangeStatsBar({
       } as Record<string, { hi: number | null; lo: number | null }>;
     },
     [symbol],
-    { enabled: !!symbol, refreshMs: 5000 },
+    { enabled: !!symbol, refreshMs: 2500 },
   );
 
   const livePx = live?.last ? Number(live.last) : null;

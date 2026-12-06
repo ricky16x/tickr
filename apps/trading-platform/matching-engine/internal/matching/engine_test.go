@@ -488,36 +488,47 @@ func TestRestingBuyAndSellLimitsMatchWhenSyntheticBookCrosses(t *testing.T) {
 		t.Fatalf("expected both resting orders OPEN, got buy=%s sell=%s", bRes.OrderStatus, sRes.OrderStatus)
 	}
 
-	// Synthetic book rallies up to 3600.00 -> resting SELL LIMIT at 2960.00 MUST fill immediately!
+	// Synthetic book rallies up to 3600.00 -> resting SELL LIMIT at 2960.00 fills immediately at the crossing bid 3599.00!
 	rallyRes := eng.ApplyCommand(matching.Command{
 		CommandID: "syn-rally", Type: matching.CmdSyntheticBook, InstrumentID: "NSE-SIM:RELIANCE", Now: now.Add(time.Second),
 		SynBids: []orderbook.SyntheticLevel{{PriceMinor: 359900, Quantity: 100}},
 		SynAsks: []orderbook.SyntheticLevel{{PriceMinor: 360100, Quantity: 100}},
 	})
-	if len(rallyRes.Trades) != 1 || rallyRes.Trades[0].SellOrderID != "sell-lim-1" || rallyRes.Trades[0].Quantity != 15 || rallyRes.Trades[0].PriceMinor != 296000 {
-		t.Fatalf("expected resting SELL LIMIT fill at 296000 qty=15, got %+v", rallyRes.Trades)
+	if len(rallyRes.Trades) != 1 || rallyRes.Trades[0].SellOrderID != "sell-lim-1" || rallyRes.Trades[0].Quantity != 15 || rallyRes.Trades[0].PriceMinor != 359900 {
+		t.Fatalf("expected resting SELL LIMIT fill at crossing market bid 359900 qty=15, got %+v", rallyRes.Trades)
 	}
-	if len(rallyRes.OrderUpdates) != 1 || rallyRes.OrderUpdates[0].Status != matching.StatusFilled {
-		t.Fatalf("expected SELL LIMIT order FILLED update, got %+v", rallyRes.OrderUpdates)
+	if len(rallyRes.OrderUpdates) != 1 || rallyRes.OrderUpdates[0].Status != matching.StatusFilled || rallyRes.OrderUpdates[0].AvgFillPriceMinor != 359900 {
+		t.Fatalf("expected SELL LIMIT order FILLED update at 359900, got %+v", rallyRes.OrderUpdates)
 	}
 	if _, stillResting := eng.Book().Lookup("sell-lim-1"); stillResting {
 		t.Fatal("expected sell-lim-1 removed from resting book after fill")
 	}
 
-	// Synthetic book drops down to 2930.00 -> resting BUY LIMIT at 2940.00 MUST fill immediately!
-	dropRes := eng.ApplyCommand(matching.Command{
-		CommandID: "syn-drop", Type: matching.CmdSyntheticBook, InstrumentID: "NSE-SIM:RELIANCE", Now: now.Add(2 * time.Second),
-		SynBids: []orderbook.SyntheticLevel{{PriceMinor: 292900, Quantity: 100}},
-		SynAsks: []orderbook.SyntheticLevel{{PriceMinor: 293100, Quantity: 100}},
+	// Stock dumped by shock from 1750 -> 1100: resting BUY LIMIT at 1650 (<1700) MUST fill at dumped ask ~1100!
+	eng.ApplyCommand(matching.Command{
+		CommandID: "rest-buy-dip", Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:RELIANCE",
+		ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Currency: "INR",
+		OrderID: "buy-lim-gap", UserID: "u3", AccountID: "a3", ReservationID: "rb-gap",
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 4, PriceMinor: 165000, Now: now.Add(2 * time.Second),
 	})
-	if len(dropRes.Trades) != 1 || dropRes.Trades[0].BuyOrderID != "buy-lim-1" || dropRes.Trades[0].Quantity != 10 || dropRes.Trades[0].PriceMinor != 294000 {
-		t.Fatalf("expected resting BUY LIMIT fill at 294000 qty=10, got %+v", dropRes.Trades)
+	dumpRes := eng.ApplyCommand(matching.Command{
+		CommandID: "syn-dump", Type: matching.CmdSyntheticBook, InstrumentID: "NSE-SIM:RELIANCE", Now: now.Add(3 * time.Second),
+		SynBids: []orderbook.SyntheticLevel{{PriceMinor: 109900, Quantity: 100}},
+		SynAsks: []orderbook.SyntheticLevel{{PriceMinor: 110000, Quantity: 100}},
+	})
+	if len(dumpRes.Trades) != 2 {
+		t.Fatalf("expected both resting BUY LIMITs (294000 & 165000) to fill at dumped ask 110000, got %+v", dumpRes.Trades)
 	}
-	if len(dropRes.OrderUpdates) != 1 || dropRes.OrderUpdates[0].Status != matching.StatusFilled {
-		t.Fatalf("expected BUY LIMIT order FILLED update, got %+v", dropRes.OrderUpdates)
+	for _, tr := range dumpRes.Trades {
+		if tr.PriceMinor != 110000 {
+			t.Fatalf("expected fill at dumped ask 110000 (price improvement), got %d", tr.PriceMinor)
+		}
 	}
 	if _, stillResting := eng.Book().Lookup("buy-lim-1"); stillResting {
 		t.Fatal("expected buy-lim-1 removed from resting book after fill")
+	}
+	if _, stillResting := eng.Book().Lookup("buy-lim-gap"); stillResting {
+		t.Fatal("expected buy-lim-gap removed from resting book after fill")
 	}
 	assertInvariants(t, eng)
 }

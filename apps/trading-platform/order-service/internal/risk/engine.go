@@ -69,7 +69,7 @@ func DefaultPolicy() Policy {
 		MaxOrderQuantity:      100000,
 		MaxOrderNotionalMinor: 500000000, // 5,000,000.00 INR or USD
 		MarketSlippageBPS:     500,       // 5% buffer for MARKET / STOP_MARKET BUY orders
-		MaxLimitDeviationBPS:  5000,      // 50% band when ref price > 0 (0 disables)
+		MaxLimitDeviationBPS:  0,         // Allow deep dip/premium limit orders (override per policy if needed)
 	}
 }
 

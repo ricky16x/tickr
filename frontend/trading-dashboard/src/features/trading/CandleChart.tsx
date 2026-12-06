@@ -261,7 +261,7 @@ export default function CandleChart({
   // Indicator overlays (including immediate live Moving Point Average) + sub-panes
   useEffect(() => {
     const c = chartRef.current;
-    if (!c || !candles.length) return;
+    if (!c) return;
     const { chart, lib } = c;
     const r = refs.current;
     const remove = (k: string) => {
@@ -271,6 +271,10 @@ export default function CandleChart({
       delete r[k];
     };
     ["ma", "sma", "ema", "bb", "rsi", "macd"].forEach(remove);
+    if (!candles.length) {
+      setLegend([]);
+      return;
+    }
 
     const d = indQ.data;
     const lastVal = (arr: IndicatorPoint[] | undefined, pick: (p: IndicatorPoint) => number | null | undefined = (p) => p.value) => {

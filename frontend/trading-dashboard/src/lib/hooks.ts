@@ -297,7 +297,7 @@ export function useLivePositions(rawPositions: PositionRecord[] | undefined): Po
       const q = liveQuotes.get(p.symbol);
       const liveMark = parseDecimalToMinor(q?.last);
       if (liveMark === null || p.total_quantity === 0) return p;
-      const qty = BigInt(p.total_quantity);
+      const qty = BigInt(Math.trunc(Number(p.total_quantity ?? 0)));
       const avgMinor = parseDecimalToMinor(p.avg_cost) ?? toBigInt(p.avg_cost_minor);
       const serverMv = parseDecimalToMinor(p.market_value) ?? (p.market_value_minor !== undefined ? toBigInt(p.market_value_minor) : null);
       const serverUnr = parseDecimalToMinor(p.unrealized_pnl) ?? (p.unrealized_pnl_minor !== undefined ? toBigInt(p.unrealized_pnl_minor) : null);

@@ -42,7 +42,7 @@ function WsDot({ socket, label }: { socket: ManagedSocket; label: string }) {
 }
 
 function SessionStrip() {
-  const { data } = useFetch((s) => api.sessions(s), [], { refreshMs: 3000 });
+  const { data } = useFetch((s) => api.sessions(s), [], { refreshMs: 1000 });
   const sessions = data?.sessions ?? [];
   const clock = sessions[0]?.logical_time;
   return (
