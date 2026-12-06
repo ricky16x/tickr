@@ -41,7 +41,7 @@ export default function DepthLadder({ exchange, symbol, depth = 8, onPick }) {
       <div className="depth-row !h-5 text-fg-faint">
         <span>PRICE</span>
         <span className="text-right">SIZE</span>
-        <span className="text-right">MINE</span>
+        <span className="text-right" title="Aggregate resting limit-order quantity from real user accounts">USERS</span>
       </div>
       {[...asks].reverse().map((l) => (
         <Row key={`a${l.price_minor}`} price={l.price} qty={qty(l)} userQty={l.user_quantity} max={max} side="ask" onPick={onPick} />

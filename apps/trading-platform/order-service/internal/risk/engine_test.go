@@ -103,4 +103,24 @@ func TestRiskEngineChecks(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected forbidden ownership error")
 	}
+
+	// 7. Huge limit price cannot overflow diff*10000 price-band arithmetic
+	smallRefSpec := baseSpec
+	smallRefSpec.TickSizeMinor = 1
+	bandEng := risk.NewEngine(risk.DefaultPolicy(), stubAccountReader{baseAcct}, stubMarketReader{smallRefSpec, "OPEN", 1}, stubLedger{5000000}, stubSec{100, 0})
+	if _, err := bandEng.CheckOrder(context.Background(), domain.SubmitInput{
+		UserID: "u1", AccountID: "acct-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE",
+		Side: "SELL", OrderType: "LIMIT", Quantity: 1, LimitPriceMinor: 1_000_000_000_000_000, IdempotencyKey: "k7",
+	}); err == nil {
+		t.Fatal("expected huge limit price to be rejected by overflow-safe price-band check")
+	}
+
+	// 8. SELL notional multiplication overflow is rejected instead of skipped
+	bigHoldEng := risk.NewEngine(risk.DefaultPolicy(), stubAccountReader{baseAcct}, stubMarketReader{smallRefSpec, "OPEN", 1_000_000_000_00}, stubLedger{5000000}, stubSec{200_000_000, 0})
+	if _, err := bigHoldEng.CheckOrder(context.Background(), domain.SubmitInput{
+		UserID: "u1", AccountID: "acct-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE",
+		Side: "SELL", OrderType: "LIMIT", Quantity: 100_000_000, LimitPriceMinor: 1_000_000_000_00, IdempotencyKey: "k8",
+	}); err == nil {
+		t.Fatal("expected SELL notional overflow to be rejected")
+	}
 }

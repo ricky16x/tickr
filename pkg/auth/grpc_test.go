@@ -41,10 +41,38 @@ func TestInternalUnaryServerInterceptor(t *testing.T) {
 
 func TestInternalGRPCTokenFromEnv(t *testing.T) {
 	t.Setenv("INTERNAL_GRPC_TOKEN", "")
-	if tok, err := InternalGRPCTokenFromEnv("development"); err != nil || tok == "" {
-		t.Fatalf("expected dev fallback token, got %q err=%v", tok, err)
+	for _, devEnv := range []string{"", "development", "dev", "local", "test"} {
+		if tok, err := InternalGRPCTokenFromEnv(devEnv); err != nil || tok == "" {
+			t.Fatalf("expected dev fallback token for %q, got %q err=%v", devEnv, tok, err)
+		}
 	}
-	if _, err := InternalGRPCTokenFromEnv("production"); err == nil {
-		t.Fatal("expected error in production when INTERNAL_GRPC_TOKEN is unset")
+	for _, prodEnv := range []string{"production", "prod", "staging", "prd", "custom"} {
+		if _, err := InternalGRPCTokenFromEnv(prodEnv); err == nil {
+			t.Fatalf("expected fail-closed error for %q when INTERNAL_GRPC_TOKEN is unset", prodEnv)
+		}
+	}
+}
+
+type fakeServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (f *fakeServerStream) Context() context.Context { return f.ctx }
+
+func TestInternalStreamServerInterceptor(t *testing.T) {
+	interceptor := NewInternalStreamServerInterceptor("super-secret-internal-token-2026")
+	called := false
+	handler := func(_ any, _ grpc.ServerStream) error {
+		called = true
+		return nil
+	}
+
+	if err := interceptor(nil, &fakeServerStream{ctx: context.Background()}, &grpc.StreamServerInfo{}, handler); status.Code(err) != codes.Unauthenticated || called {
+		t.Fatalf("expected Unauthenticated for streaming RPC missing token, got err=%v called=%v", err, called)
+	}
+	okCtx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(InternalTokenHeader, "super-secret-internal-token-2026"))
+	if err := interceptor(nil, &fakeServerStream{ctx: okCtx}, &grpc.StreamServerInfo{}, handler); err != nil || !called {
+		t.Fatalf("expected streaming handler success, got err=%v called=%v", err, called)
 	}
 }

@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS ledger_outbox;
 DROP TABLE IF EXISTS reconciliation_runs;
 DROP TABLE IF EXISTS ledger_audit;
 DROP TABLE IF EXISTS settlement_records;

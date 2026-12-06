@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, adminRequest } from "./api";
-import { authStore, clearSession, setSession } from "./auth";
+import { authStore, clearSession, refreshSession, setSession } from "./auth";
+import { toBigInt } from "./money";
 
 const json = (status, body) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
 
@@ -51,5 +52,19 @@ describe("api client", () => {
     expect(url).toBe("/admin-api/api/v1/admin/simulation/status");
     expect(init.headers["X-Admin-API-Key"]).toBe("k");
     expect(init.headers.Authorization).toBeUndefined();
+  });
+
+  it("keeps session on transient 429/503 refresh failures and clears only on 401/403", async () => {
+    setSession({ access_token: "tok", refresh_token: "r1", expires_at: new Date(Date.now() + 3600e3).toISOString() });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json(429, { error: "rate limited" })).mockResolvedValueOnce(json(401, { error: "revoked" })));
+
+    expect(await refreshSession()).toBe(false);
+    expect(authStore.get().refreshToken).toBe("r1"); // preserved on 429
+
+    expect(await refreshSession()).toBe(false);
+    expect(authStore.get().refreshToken).toBeNull(); // cleared on 401
+
+    expect(toBigInt(undefined)).toBe(0n);
+    expect(toBigInt("-4200")).toBe(-4200n);
   });
 });

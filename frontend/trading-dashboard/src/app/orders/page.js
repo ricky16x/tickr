@@ -48,15 +48,15 @@ export default function OrdersPage() {
   const [filter, setFilter] = useState("ALL");
   const [selected, setSelected] = useState(null);
   const [toast, show] = useToast();
-  const q = useFetch((s) => api.orders({ limit: 200 }, s), [accessToken], { enabled: !!accessToken });
+  const statusParam = filter === "ALL" ? undefined : filter === "OPEN" ? "ACTIVE" : filter;
+  const q = useFetch((s) => api.allOrders({ status: statusParam }, s), [accessToken, statusParam], { enabled: !!accessToken });
   useReloadOnEvents("orders", q.reload);
   if (!accessToken) return <RequireAuthNotice what="the order blotter" />;
-  const all = q.data?.orders ?? [];
-  const rows = all.filter((o) => (filter === "ALL" ? true : filter === "OPEN" ? !TERMINAL.has(o.status) : o.status === filter));
+  const rows = (q.data?.orders ?? []).filter((o) => (filter === "ALL" ? true : filter === "OPEN" ? !TERMINAL.has(o.status) : o.status === filter));
   return (
     <div className="grid min-h-full gap-px bg-line xl:grid-cols-[minmax(0,1fr)_420px]">
       <Pane
-        title={`Order blotter (${rows.length}/${q.data?.total ?? all.length})`}
+        title={`Order blotter (${rows.length}/${q.data?.total ?? rows.length})`}
         right={<><Toast toast={toast} /><Seg label="Status filter" options={FILTERS} value={filter} onChange={setFilter} /></>}
       >
         <Async state={q} isEmpty={() => false}>

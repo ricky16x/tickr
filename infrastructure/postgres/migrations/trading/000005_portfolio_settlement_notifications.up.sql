@@ -25,13 +25,18 @@ CREATE TABLE IF NOT EXISTS trade_settlements (
     realized_pnl_minor    BIGINT NOT NULL DEFAULT 0,
     ledger_settlement_id  TEXT NOT NULL DEFAULT '',
     ledger_transaction_id TEXT NOT NULL DEFAULT '',
-    status                TEXT NOT NULL CHECK (status IN ('PENDING', 'SETTLED', 'FAILED')),
+    status                TEXT NOT NULL CHECK (status IN ('PENDING', 'POSITION_DEBITED', 'SETTLED', 'FAILED')),
     attempts              INT NOT NULL DEFAULT 0,
     last_error            TEXT NOT NULL DEFAULT '',
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     settled_at            TIMESTAMPTZ,
     UNIQUE (trade_id, side)
 );
+
+ALTER TABLE trade_settlements DROP CONSTRAINT IF EXISTS trade_settlements_status_check;
+ALTER TABLE trade_settlements
+    ADD CONSTRAINT trade_settlements_status_check
+    CHECK (status IN ('PENDING', 'POSITION_DEBITED', 'SETTLED', 'FAILED'));
 
 CREATE INDEX IF NOT EXISTS ix_trade_settlements_user_settled
     ON trade_settlements (user_id, created_at DESC);
@@ -79,17 +84,31 @@ CREATE TABLE IF NOT EXISTS portfolio_outbox (
     event_type      TEXT NOT NULL,
     aggregate_id    TEXT NOT NULL,
     payload         JSONB NOT NULL,
-    status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+    status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
     retry_count     INT NOT NULL DEFAULT 0,
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_error      TEXT NOT NULL DEFAULT '',
+    locked_by       TEXT NOT NULL DEFAULT '',
+    locked_until    TIMESTAMPTZ,
     published_at    TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE portfolio_outbox
+    ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+ALTER TABLE portfolio_outbox
+    DROP CONSTRAINT IF EXISTS portfolio_outbox_status_check;
+ALTER TABLE portfolio_outbox
+    ADD CONSTRAINT portfolio_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
 CREATE INDEX IF NOT EXISTS ix_portfolio_outbox_pending
     ON portfolio_outbox (next_attempt_at ASC)
     WHERE status = 'PENDING';
+
+CREATE INDEX IF NOT EXISTS ix_portfolio_outbox_pending_lease
+    ON portfolio_outbox (partition_key, created_at ASC, id ASC)
+    WHERE status IN ('PENDING', 'FAILED');
 
 CREATE TABLE IF NOT EXISTS portfolio_reconciliations (
     id                  TEXT PRIMARY KEY,

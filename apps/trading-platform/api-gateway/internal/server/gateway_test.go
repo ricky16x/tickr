@@ -324,4 +324,27 @@ func TestGatewayAuthUserIsolationDecimalBalancesAndProtectedWS(t *testing.T) {
 	if analyticsRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on authenticated /api/v1/analytics/backtests, got %d", analyticsRec.Code)
 	}
+
+	// 9. WS ticket store enforces per-user cap (evicts only attacker's oldest ticket, never another user's)
+	tokB, _, _ := tm.IssueAccessToken("user-victim-ws", "victim-ws@tickr.dev", []string{"USER"})
+	victimTicket := issueTicket(tokB)
+	attackerTickets := make([]string, 0, 10)
+	for i := 0; i < 10; i++ {
+		attackerTickets = append(attackerTickets, issueTicket(tok))
+	}
+	// Victim's ticket stays valid despite attacker spamming tickets.
+	vicConn, _, vicErr := websocket.DefaultDialer.Dial(wsURL+"?ticket="+victimTicket, nil)
+	if vicErr != nil {
+		t.Fatalf("expected victim WS ticket to remain valid, got %v", vicErr)
+	}
+	vicConn.Close()
+	// Attacker's oldest two tickets (0, 1) were evicted under cap=8; latest stays valid.
+	if _, resp0, err0 := websocket.DefaultDialer.Dial(wsURL+"?ticket="+attackerTickets[0], nil); err0 == nil || resp0 == nil || resp0.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected attacker oldest ticket to be evicted under per-user cap, got resp=%v err=%v", resp0, err0)
+	}
+	latestConn, _, latestErr := websocket.DefaultDialer.Dial(wsURL+"?ticket="+attackerTickets[9], nil)
+	if latestErr != nil {
+		t.Fatalf("expected attacker latest ticket to remain valid, got %v", latestErr)
+	}
+	latestConn.Close()
 }

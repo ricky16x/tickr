@@ -23,13 +23,29 @@ CREATE INDEX IF NOT EXISTS ix_ledger_accounts_owner_cur
 CREATE INDEX IF NOT EXISTS ix_ledger_accounts_trading_acct
     ON ledger_accounts (trading_account_id, account_type);
 
--- System accounts for balanced double-entry accounting
+-- System accounts for balanced double-entry accounting (including sharded settlement buckets)
 INSERT INTO ledger_accounts (id, trading_account_id, owner_user_id, account_type, currency, normal_balance, balance_minor)
 VALUES
-    ('SYSTEM:INR:CAPITAL',    'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'INR', 'DEBIT',  0),
-    ('SYSTEM:USD:CAPITAL',    'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'USD', 'DEBIT',  0),
-    ('SYSTEM:INR:SETTLEMENT', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-    ('SYSTEM:USD:SETTLEMENT', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0)
+    ('SYSTEM:INR:CAPITAL',      'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'INR', 'DEBIT',  0),
+    ('SYSTEM:USD:CAPITAL',      'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'USD', 'DEBIT',  0),
+    ('SYSTEM:INR:SETTLEMENT',   'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT',   'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:0', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:1', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:2', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:3', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:4', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:5', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:6', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:INR:SETTLEMENT:7', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:0', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:1', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:2', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:3', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:4', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:5', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:6', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+    ('SYSTEM:USD:SETTLEMENT:7', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0)
 ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS ledger_transactions (
@@ -50,6 +66,9 @@ CREATE TABLE IF NOT EXISTS ledger_transactions (
 
 CREATE INDEX IF NOT EXISTS ix_ledger_transactions_ref
     ON ledger_transactions (reference_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ledger_transactions_reversed_tx
+    ON ledger_transactions (reversed_transaction_id)
+    WHERE reversed_transaction_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS ledger_entries (
     id                TEXT PRIMARY KEY,
@@ -105,17 +124,66 @@ CREATE TABLE IF NOT EXISTS fund_reservations (
 
 CREATE INDEX IF NOT EXISTS ix_fund_reservations_account_status
     ON fund_reservations (trading_account_id, status);
+CREATE INDEX IF NOT EXISTS ix_fund_reservations_due_expiry
+    ON fund_reservations (expires_at ASC)
+    WHERE status = 'ACTIVE' AND expires_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS settlement_records (
     id                    TEXT PRIMARY KEY,
     idempotency_key       TEXT NOT NULL UNIQUE,
-    reservation_id        TEXT NOT NULL REFERENCES fund_reservations(id),
+    reservation_id        TEXT REFERENCES fund_reservations(id),
     ledger_transaction_id TEXT NOT NULL REFERENCES ledger_transactions(id),
     reference_id          TEXT NOT NULL,
     amount_minor          BIGINT NOT NULL CHECK (amount_minor > 0),
     currency              TEXT NOT NULL CHECK (currency IN ('INR', 'USD')),
+    settlement_type       TEXT NOT NULL DEFAULT 'RESERVATION_DEBIT'
+        CHECK (settlement_type IN ('RESERVATION_DEBIT', 'PROCEEDS_CREDIT')),
+    trading_account_id    TEXT NOT NULL DEFAULT '',
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE settlement_records
+    ALTER COLUMN reservation_id DROP NOT NULL;
+ALTER TABLE settlement_records
+    ADD COLUMN IF NOT EXISTS settlement_type TEXT NOT NULL DEFAULT 'RESERVATION_DEBIT'
+        CHECK (settlement_type IN ('RESERVATION_DEBIT', 'PROCEEDS_CREDIT'));
+ALTER TABLE settlement_records
+    ADD COLUMN IF NOT EXISTS trading_account_id TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS ix_settlement_records_reference
+    ON settlement_records (reference_id, settlement_type);
+
+CREATE TABLE IF NOT EXISTS ledger_outbox (
+    id              TEXT PRIMARY KEY,
+    event_id        TEXT NOT NULL UNIQUE,
+    topic           TEXT NOT NULL,
+    partition_key   TEXT NOT NULL,
+    event_type      TEXT NOT NULL,
+    aggregate_id    TEXT NOT NULL,
+    payload         JSONB NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
+    retry_count     INT NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_error      TEXT NOT NULL DEFAULT '',
+    locked_by       TEXT NOT NULL DEFAULT '',
+    locked_until    TIMESTAMPTZ,
+    published_at    TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE ledger_outbox
+    ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+ALTER TABLE ledger_outbox DROP CONSTRAINT IF EXISTS ledger_outbox_status_check;
+ALTER TABLE ledger_outbox
+    ADD CONSTRAINT ledger_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
+CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending
+    ON ledger_outbox (next_attempt_at ASC)
+    WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending_lease
+    ON ledger_outbox (partition_key, created_at ASC, id ASC)
+    WHERE status IN ('PENDING', 'FAILED');
 
 CREATE TABLE IF NOT EXISTS ledger_audit (
     id                 TEXT PRIMARY KEY,

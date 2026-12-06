@@ -1,5 +1,5 @@
 "use client";
-import { authStore } from "./auth";
+import { authStore, refreshSession } from "./auth";
 import { createKeyedStore, createStore } from "./store";
 
 const raf = (fn) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 16));
@@ -8,13 +8,6 @@ function wsBase() {
   if (process.env.NEXT_PUBLIC_WS_URL) return process.env.NEXT_PUBLIC_WS_URL;
   if (typeof window === "undefined") return "";
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${window.location.hostname}:8080`;
-}
-
-function httpBase() {
-  if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
-  if (typeof window === "undefined") return "";
-  const proto = window.location.protocol === "https:" ? "https" : "http";
   return `${proto}://${window.location.hostname}:8080`;
 }
 
@@ -36,11 +29,13 @@ export class ManagedSocket {
     this.stats = createStore({ state: "idle", lastMessageAt: 0, msgPerSec: 0, reconnects: 0, lastBatch: 0 });
     this._count = 0;
     this._rateTimer = null;
+    this._openedAt = 0;
   }
 
   start() {
     if (!this.closed) return;
     this.closed = false;
+    this.attempt = 0;
     this._rateTimer = setInterval(() => {
       this.stats.set((s) => ({ ...s, msgPerSec: this._count }));
       this._count = 0;
@@ -49,9 +44,12 @@ export class ManagedSocket {
   }
 
   stop() {
+    if (this.closed && !this.ws) return;
     this.closed = true;
     clearTimeout(this._retry);
     clearInterval(this._rateTimer);
+    this.queue = [];
+    this.flushing = false;
     this.ws?.close();
     this.ws = null;
     this.stats.set((s) => ({ ...s, state: "closed" }));
@@ -65,17 +63,26 @@ export class ManagedSocket {
     if (this.closed) return;
     let url = `${wsBase()}${this.path}`;
     if (this.needsAuth) {
-      const tok = authStore.get().accessToken;
+      let tok = authStore.get().accessToken;
       if (!tok) {
         this.stats.set((s) => ({ ...s, state: "unauthenticated" }));
-        this._retry = setTimeout(() => this._connect(), 2000);
+        const delay = Math.min(2000 * 2 ** Math.min(this.attempt++, 4), 30000);
+        this._retry = setTimeout(() => this._connect(), delay);
         return;
       }
       try {
-        const res = await fetch(`${httpBase()}/api/v1/ws/ticket`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${tok}` },
-        });
+        const fetchTicket = (token) =>
+          fetch("/gw/api/v1/ws/ticket", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        let res = await fetchTicket(tok);
+        if (res.status === 401 && authStore.get().refreshToken) {
+          if (await refreshSession()) {
+            tok = authStore.get().accessToken;
+            if (tok) res = await fetchTicket(tok);
+          }
+        }
         if (!res.ok) throw new Error("ticket_failed");
         const data = await res.json();
         if (!data?.ticket || this.closed) throw new Error("empty_ticket");
@@ -91,12 +98,13 @@ export class ManagedSocket {
     const ws = new WebSocket(url);
     this.ws = ws;
     ws.onopen = () => {
-      this.attempt = 0;
+      this._openedAt = Date.now();
       this.stats.set((s) => ({ ...s, state: "open" }));
       this.onOpen?.(this);
     };
     ws.onmessage = (e) => {
       this._count++;
+      this.attempt = 0;
       try {
         this.queue.push(JSON.parse(e.data));
       } catch {
@@ -109,6 +117,10 @@ export class ManagedSocket {
     };
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      if (this._openedAt > 0 && Date.now() - this._openedAt >= 10_000) {
+        this.attempt = 0;
+      }
+      this._openedAt = 0;
       this.stats.set((s) => ({ ...s, state: this.closed ? "closed" : "reconnecting", reconnects: s.reconnects + 1 }));
       if (this.closed) return;
       const delay = Math.min(250 * 2 ** this.attempt++, 8000);
@@ -201,7 +213,13 @@ export function subscribeMarket(channel, symbol = "*") {
 
 /* ---------------- private feeds (/ws/v1/orders, /ws/v1/portfolio) ---------------- */
 
-export const privateEvents = createStore({ orders: 0, portfolio: 0, lastOrderEvent: null, riskAlerts: [], lastTrade: null });
+const EMPTY_PRIVATE_EVENTS = { orders: 0, portfolio: 0, lastOrderEvent: null, riskAlerts: [], lastTrade: null };
+
+export const privateEvents = createStore(EMPTY_PRIVATE_EVENTS);
+
+export function resetPrivateEvents() {
+  privateEvents.set(EMPTY_PRIVATE_EVENTS);
+}
 
 // The gateway fans every user event out to every private socket, so each socket
 // only consumes its own family to avoid double counting.
@@ -247,6 +265,20 @@ export function stopPrivateFeeds() {
   ordersSocket.stop();
   portfolioSocket.stop();
 }
+
+let lastAuthUserID = authStore.get().user?.id ?? null;
+let hadAccessToken = !!authStore.get().accessToken;
+authStore.subscribe(() => {
+  const s = authStore.get();
+  const hasToken = !!s.accessToken;
+  const uid = s.user?.id ?? null;
+  if ((hadAccessToken && !hasToken) || (uid && lastAuthUserID && uid !== lastAuthUserID)) {
+    stopPrivateFeeds();
+    resetPrivateEvents();
+  }
+  hadAccessToken = hasToken;
+  lastAuthUserID = uid;
+});
 
 /** Seed the live quote store from REST so rows are populated even when the simulation is paused. */
 export async function seedQuotes(symbols, restQuote, minorToDecimal) {

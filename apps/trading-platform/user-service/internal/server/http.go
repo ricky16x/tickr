@@ -193,10 +193,16 @@ func (s *httpServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Provisioner != nil {
 		if err := s.cfg.Provisioner.ProvisionInitialAccounts(r.Context(), user, corrID); err != nil {
 			if s.cfg.Logger != nil {
-				logger.FromContext(r.Context(), s.cfg.Logger).Error("failed to provision initial ledger accounts", "user_id", user.ID, "error", err)
+				logger.FromContext(r.Context(), s.cfg.Logger).Warn("initial ledger account provisioning failed during register; retrying asynchronously (login also heals idempotently)", "user_id", user.ID, "error", err)
 			}
-			s.writeError(w, r, apperrors.Wrap(apperrors.CodeUnavailable, "failed to provision simulated trading balances", err))
-			return
+			provCtx := context.WithoutCancel(r.Context())
+			go func() {
+				retryCtx, cancel := context.WithTimeout(provCtx, 10*time.Second)
+				defer cancel()
+				if rErr := s.cfg.Provisioner.ProvisionInitialAccounts(retryCtx, user, corrID); rErr != nil && s.cfg.Logger != nil {
+					logger.FromContext(provCtx, s.cfg.Logger).Warn("async ledger account provisioning retry failed", "user_id", user.ID, "error", rErr)
+				}
+			}()
 		}
 	}
 
@@ -218,7 +224,7 @@ func (s *httpServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	normEmail := strings.ToLower(strings.TrimSpace(req.Email))
 	if !s.cfg.Limiter.Allow(r.Context(), "login:ip:"+ip, s.cfg.LoginRateLimit, s.cfg.LoginRateWindow) ||
-		(normEmail != "" && !s.cfg.Limiter.Allow(r.Context(), "login:email:"+normEmail, s.cfg.LoginRateLimit, s.cfg.LoginRateWindow)) {
+		(normEmail != "" && !s.cfg.Limiter.Allow(r.Context(), "login:email_ip:"+normEmail+":"+ip, s.cfg.LoginRateLimit, s.cfg.LoginRateWindow)) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error": map[string]string{
 				"code":    "RATE_LIMITED",

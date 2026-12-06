@@ -36,7 +36,7 @@ export default function OrdersTable({ orders, onSelect, selectedId, onChanged, o
       sortable: false,
       render: (o) =>
         TERMINAL.has(o.status) ? null : (
-          <button className="btn !px-2" disabled={busy[o.order_id] || o.status === "PENDING_CANCEL"} onClick={(e) => cancel(o, e)} aria-label={`Cancel ${o.side} ${o.quantity} ${o.symbol}${o.limit_price ? ` at ${o.limit_price}` : ""}, order ${String(o.order_id).slice(0, 8)}`}>
+          <button className="btn !px-2" disabled={busy[o.order_id]} onClick={(e) => cancel(o, e)} aria-label={`Cancel ${o.side} ${o.quantity} ${o.symbol}${o.limit_price ? ` at ${o.limit_price}` : ""}, order ${String(o.order_id).slice(0, 8)}`}>
             Cancel
           </button>
         ),

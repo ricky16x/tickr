@@ -74,4 +74,16 @@ func TestAdminAuthMiddleware(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 with valid api key, got %d", rec.Code)
 	}
+
+	// Repeated bad API keys from the same IP are throttled with 429
+	for i := 0; i < 11; i++ {
+		badReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		badReq.RemoteAddr = "198.51.100.77:5555"
+		badReq.Header.Set("X-Admin-API-Key", "wrong-key")
+		badRec := httptest.NewRecorder()
+		protected.ServeHTTP(badRec, badReq)
+		if i == 10 && badRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 rate limit after repeated failed admin auth, got %d", badRec.Code)
+		}
+	}
 }

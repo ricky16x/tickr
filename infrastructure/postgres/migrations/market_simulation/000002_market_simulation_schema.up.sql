@@ -98,7 +98,7 @@ CREATE INDEX IF NOT EXISTS ix_price_ticks_symbol_seq
 CREATE TABLE IF NOT EXISTS candles (
     exchange_id   TEXT NOT NULL,
     symbol        TEXT NOT NULL,
-    interval_code TEXT NOT NULL CHECK (interval_code IN ('1m', '5m', '15m', '1h', '1d')),
+    interval_code TEXT NOT NULL CHECK (interval_code IN ('1m', '5m', '15m', '30m', '1h', '1d')),
     open_time     TIMESTAMPTZ NOT NULL,
     open_minor    BIGINT NOT NULL CHECK (open_minor > 0),
     high_minor    BIGINT NOT NULL CHECK (high_minor > 0),
@@ -108,6 +108,10 @@ CREATE TABLE IF NOT EXISTS candles (
     tick_count    INTEGER NOT NULL CHECK (tick_count > 0),
     PRIMARY KEY (exchange_id, symbol, interval_code, open_time)
 );
+
+ALTER TABLE candles DROP CONSTRAINT IF EXISTS candles_interval_code_check;
+ALTER TABLE candles ADD CONSTRAINT candles_interval_code_check
+    CHECK (interval_code IN ('1m', '5m', '15m', '30m', '1h', '1d'));
 
 CREATE INDEX IF NOT EXISTS ix_candles_lookup
     ON candles (exchange_id, symbol, interval_code, open_time DESC);

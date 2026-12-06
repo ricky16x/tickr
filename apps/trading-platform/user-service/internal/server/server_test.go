@@ -33,9 +33,10 @@ type memUser struct {
 }
 
 type memRefresh struct {
-	userID  string
-	revoked bool
-	exp     time.Time
+	userID        string
+	revokedAt     time.Time
+	revokedReason string
+	exp           time.Time
 }
 
 func newMemUserStore() *memUserStore {
@@ -102,14 +103,41 @@ func (m *memUserStore) StoreRefreshToken(_ context.Context, userID, tokenHash st
 	return nil
 }
 
+func (m *memUserStore) ageRefreshToken(tokenHash string, by time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rt, ok := m.refresh[tokenHash]; ok && !rt.revokedAt.IsZero() {
+		rt.revokedAt = rt.revokedAt.Add(-by)
+		m.refresh[tokenHash] = rt
+	}
+}
+
 func (m *memUserStore) RotateRefreshToken(_ context.Context, oldHash, newHash string, newExp time.Time, _, _ string) (store.UserRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
 	rt, ok := m.refresh[oldHash]
-	if !ok || rt.revoked || !rt.exp.After(time.Now().UTC()) {
+	if !ok || !rt.exp.After(now) {
 		return store.UserRecord{}, apperrors.New(apperrors.CodeUnauthorized, "invalid refresh token")
 	}
-	rt.revoked = true
+	if !rt.revokedAt.IsZero() {
+		if rt.revokedReason == "ROTATED" && now.Sub(rt.revokedAt) <= 10*time.Second {
+			m.refresh[newHash] = memRefresh{userID: rt.userID, exp: newExp}
+			return m.usersByID[rt.userID].rec, nil
+		}
+		if rt.revokedReason == "ROTATED" {
+			for k, tok := range m.refresh {
+				if tok.userID == rt.userID && tok.revokedAt.IsZero() {
+					tok.revokedAt = now
+					tok.revokedReason = "REVOKED"
+					m.refresh[k] = tok
+				}
+			}
+		}
+		return store.UserRecord{}, apperrors.New(apperrors.CodeUnauthorized, "refresh token already revoked")
+	}
+	rt.revokedAt = now
+	rt.revokedReason = "ROTATED"
 	m.refresh[oldHash] = rt
 	m.refresh[newHash] = memRefresh{userID: rt.userID, exp: newExp}
 	return m.usersByID[rt.userID].rec, nil
@@ -122,7 +150,10 @@ func (m *memUserStore) RevokeRefreshToken(_ context.Context, tokenHash, expected
 	if !ok || (expectedUserID != "" && rt.userID != expectedUserID) {
 		return apperrors.New(apperrors.CodeUnauthorized, "refresh token not found")
 	}
-	rt.revoked = true
+	if rt.revokedAt.IsZero() {
+		rt.revokedAt = time.Now().UTC()
+		rt.revokedReason = "LOGOUT"
+	}
 	m.refresh[tokenHash] = rt
 	return nil
 }
@@ -130,9 +161,11 @@ func (m *memUserStore) RevokeRefreshToken(_ context.Context, tokenHash, expected
 func (m *memUserStore) RevokeAllUserTokens(_ context.Context, userID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
 	for k, rt := range m.refresh {
-		if rt.userID == userID {
-			rt.revoked = true
+		if rt.userID == userID && rt.revokedAt.IsZero() {
+			rt.revokedAt = now
+			rt.revokedReason = "REVOKED"
 			m.refresh[k] = rt
 		}
 	}
@@ -243,22 +276,47 @@ func TestUserHTTPAuthLifecycleRBACAndAntiEnumeration(t *testing.T) {
 	}
 	_ = json.Unmarshal(refRec.Body.Bytes(), &refreshed)
 
+	// Concurrent refresh inside 10s grace window succeeds for second browser tab;
+	// reusing the rotated token AFTER 10s fails 401 and revokes all active tokens.
+	graceRec := httptest.NewRecorder()
+	h.ServeHTTP(graceRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"`+authResp.RefreshToken+`"}`)))
+	if graceRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 within 10s refresh grace window, got %d body=%s", graceRec.Code, graceRec.Body.String())
+	}
+	st.ageRefreshToken(auth.HashRefreshToken(authResp.RefreshToken), 15*time.Second)
+
 	reuseRec := httptest.NewRecorder()
 	h.ServeHTTP(reuseRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"`+authResp.RefreshToken+`"}`)))
 	if reuseRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 when reusing rotated refresh token, got %d", reuseRec.Code)
+		t.Fatalf("expected 401 when reusing rotated refresh token past grace window, got %d", reuseRec.Code)
+	}
+	// Session issued before late reuse must have been revoked too.
+	victimRec := httptest.NewRecorder()
+	h.ServeHTTP(victimRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"`+refreshed.RefreshToken+`"}`)))
+	if victimRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected active session revoked after post-grace reuse, got %d", victimRec.Code)
 	}
 
-	// Logout revokes active refresh token
+	// Re-login to get a fresh token and verify Logout revokes with ZERO grace window.
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"trader@tickr.dev","password":"StrongPassword!2026"}`)))
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("re-login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var loginResp struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginResp)
+
 	outRec := httptest.NewRecorder()
-	h.ServeHTTP(outRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", bytes.NewBufferString(`{"refresh_token":"`+refreshed.RefreshToken+`"}`)))
+	h.ServeHTTP(outRec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", bytes.NewBufferString(`{"refresh_token":"`+loginResp.RefreshToken+`"}`)))
 	if outRec.Code != http.StatusOK {
 		t.Fatalf("logout failed: %d %s", outRec.Code, outRec.Body.String())
 	}
 	afterOut := httptest.NewRecorder()
-	h.ServeHTTP(afterOut, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"`+refreshed.RefreshToken+`"}`)))
+	h.ServeHTTP(afterOut, httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBufferString(`{"refresh_token":"`+loginResp.RefreshToken+`"}`)))
 	if afterOut.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 after logout, got %d", afterOut.Code)
+		t.Fatalf("expected immediate 401 after logout, got %d", afterOut.Code)
 	}
 
 	// gRPC VerifyAccessToken check
@@ -293,5 +351,67 @@ func TestUserRegisterRateLimit429AndUntrustedXFFIgnored(t *testing.T) {
 		if i == 2 && rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("attempt 2 expected 429 Too Many Requests, got %d body=%s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+type failingProvisioner struct {
+	mu   sync.Mutex
+	fail bool
+	hits int
+}
+
+func (f *failingProvisioner) ProvisionInitialAccounts(_ context.Context, _ store.UserRecord, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hits++
+	if f.fail {
+		return apperrors.New(apperrors.CodeUnavailable, "ledger down")
+	}
+	return nil
+}
+
+func TestUserLoginNoCrossIPLockoutAndResilientRegister(t *testing.T) {
+	st := newMemUserStore()
+	tm, _ := pkgauth.NewTokenManager("tickr-unit-test-secret-minimum-32ch", 15*time.Minute)
+	prov := &failingProvisioner{fail: true}
+	h := server.NewHTTPHandler(server.Config{
+		Store:          st,
+		Tokens:         tm,
+		Limiter:        auth.NewRateLimiter(nil),
+		Provisioner:    prov,
+		RefreshTTL:     time.Hour,
+		LoginRateLimit: 2,
+	})
+
+	// Register succeeds with 201 even when initial ledger provisioning fails transiently (no 503 strand).
+	regReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(`{"email":"victim@tickr.dev","display_name":"Victim","password":"StrongPassword!2026"}`))
+	regReq.RemoteAddr = "198.51.100.5:1000"
+	regRec := httptest.NewRecorder()
+	h.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created even when ledger provisioning fails transiently, got %d body=%s", regRec.Code, regRec.Body.String())
+	}
+
+	// Attacker exhausts bad login limit for victim@tickr.dev from IP A.
+	for i := 0; i < 3; i++ {
+		badReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"victim@tickr.dev","password":"WrongPassword!"}`))
+		badReq.RemoteAddr = "198.51.100.99:2000"
+		badRec := httptest.NewRecorder()
+		h.ServeHTTP(badRec, badReq)
+		if i == 2 && badRec.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected attacker IP to be throttled 429, got %d", badRec.Code)
+		}
+	}
+
+	// Legitimate victim logging in from IP B is NOT locked out and heals provisioning idempotently.
+	prov.mu.Lock()
+	prov.fail = false
+	prov.mu.Unlock()
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"victim@tickr.dev","password":"StrongPassword!2026"}`))
+	okReq.RemoteAddr = "203.0.113.42:3000"
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected legitimate user from separate IP to succeed, got %d body=%s", okRec.Code, okRec.Body.String())
 	}
 }

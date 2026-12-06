@@ -26,16 +26,18 @@ const (
 	devFallbackInternalToken = "tickr-dev-internal-grpc-token-change-in-production"
 )
 
-// InternalGRPCTokenFromEnv returns the configured INTERNAL_GRPC_TOKEN, requiring an explicit
-// >=16-character secret in production/staging environments.
+// InternalGRPCTokenFromEnv returns the configured INTERNAL_GRPC_TOKEN, failing closed for any
+// environment outside the explicit development/local/test allowlist.
 func InternalGRPCTokenFromEnv(environment string) (string, error) {
 	tok := strings.TrimSpace(os.Getenv("INTERNAL_GRPC_TOKEN"))
 	env := strings.ToLower(strings.TrimSpace(environment))
 	if tok == "" {
-		if env == "production" || env == "staging" || env == "prod" {
+		switch env {
+		case "", "development", "dev", "local", "test":
+			return devFallbackInternalToken, nil
+		default:
 			return "", fmt.Errorf("INTERNAL_GRPC_TOKEN must be set in %s environment", environment)
 		}
-		return devFallbackInternalToken, nil
 	}
 	if len(tok) < 16 {
 		return "", fmt.Errorf("INTERNAL_GRPC_TOKEN must be at least 16 characters")
@@ -43,22 +45,40 @@ func InternalGRPCTokenFromEnv(environment string) (string, error) {
 	return tok, nil
 }
 
-// NewInternalUnaryServerInterceptor enforces shared-secret metadata authentication when expectedToken is non-empty.
+func validateInternalToken(ctx context.Context, expected []byte) error {
+	if len(expected) == 0 {
+		return nil
+	}
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, "missing internal gRPC metadata")
+	}
+	vals := md.Get(InternalTokenHeader)
+	if len(vals) == 0 || subtle.ConstantTimeCompare([]byte(vals[0]), expected) != 1 {
+		return status.Error(codes.Unauthenticated, "invalid internal service token")
+	}
+	return nil
+}
+
+// NewInternalUnaryServerInterceptor enforces shared-secret metadata authentication on unary RPCs.
 func NewInternalUnaryServerInterceptor(expectedToken string) grpc.UnaryServerInterceptor {
 	expected := []byte(expectedToken)
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if len(expected) == 0 {
-			return handler(ctx, req)
-		}
-		md, ok := metadata.FromIncomingContext(ctx)
-		if !ok {
-			return nil, status.Error(codes.Unauthenticated, "missing internal gRPC metadata")
-		}
-		vals := md.Get(InternalTokenHeader)
-		if len(vals) == 0 || subtle.ConstantTimeCompare([]byte(vals[0]), expected) != 1 {
-			return nil, status.Error(codes.Unauthenticated, "invalid internal service token")
+		if err := validateInternalToken(ctx, expected); err != nil {
+			return nil, err
 		}
 		return handler(ctx, req)
+	}
+}
+
+// NewInternalStreamServerInterceptor enforces shared-secret metadata authentication on streaming RPCs.
+func NewInternalStreamServerInterceptor(expectedToken string) grpc.StreamServerInterceptor {
+	expected := []byte(expectedToken)
+	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := validateInternalToken(ss.Context(), expected); err != nil {
+			return err
+		}
+		return handler(srv, ss)
 	}
 }
 
@@ -72,8 +92,18 @@ func NewInternalUnaryClientInterceptor(token string) grpc.UnaryClientInterceptor
 	}
 }
 
+// NewInternalStreamClientInterceptor attaches the internal service token on outgoing streaming RPCs.
+func NewInternalStreamClientInterceptor(token string) grpc.StreamClientInterceptor {
+	return func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		if token != "" {
+			ctx = metadata.AppendToOutgoingContext(ctx, InternalTokenHeader, token)
+		}
+		return streamer(ctx, desc, cc, method, opts...)
+	}
+}
+
 // InternalServerOptions returns gRPC server options enabling internal token verification
-// and optional TLS/mTLS when INTERNAL_GRPC_TLS_CERT and INTERNAL_GRPC_TLS_KEY are configured.
+// on both unary and streaming RPCs and optional TLS/mTLS.
 func InternalServerOptions(environment string) ([]grpc.ServerOption, error) {
 	tok, err := InternalGRPCTokenFromEnv(environment)
 	if err != nil {
@@ -81,6 +111,7 @@ func InternalServerOptions(environment string) ([]grpc.ServerOption, error) {
 	}
 	opts := []grpc.ServerOption{
 		grpc.UnaryInterceptor(NewInternalUnaryServerInterceptor(tok)),
+		grpc.StreamInterceptor(NewInternalStreamServerInterceptor(tok)),
 	}
 	certPath := strings.TrimSpace(os.Getenv("INTERNAL_GRPC_TLS_CERT"))
 	keyPath := strings.TrimSpace(os.Getenv("INTERNAL_GRPC_TLS_KEY"))
@@ -146,6 +177,7 @@ func InternalClientOptions(environment string) ([]grpc.DialOption, error) {
 	return []grpc.DialOption{
 		credsOpt,
 		grpc.WithUnaryInterceptor(NewInternalUnaryClientInterceptor(tok)),
+		grpc.WithStreamInterceptor(NewInternalStreamClientInterceptor(tok)),
 	}, nil
 }
 

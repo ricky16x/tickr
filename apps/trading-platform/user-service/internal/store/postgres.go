@@ -8,6 +8,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -212,6 +213,8 @@ func (s *PostgresUserStore) StoreRefreshToken(
 	return err
 }
 
+const refreshGraceWindow = 10 * time.Second
+
 // RotateRefreshToken atomically verifies an active refresh token, marks it revoked,
 // persists its replacement hash, and returns the user's current profile and roles.
 func (s *PostgresUserStore) RotateRefreshToken(
@@ -228,12 +231,13 @@ func (s *PostgresUserStore) RotateRefreshToken(
 		var tokenID string
 		var expiresAt time.Time
 		var revokedAt *time.Time
+		var revokedReason string
 		err := tx.QueryRow(ctx, `
-			SELECT id, user_id, expires_at, revoked_at
+			SELECT id, user_id, expires_at, revoked_at, COALESCE(revoked_reason, '')
 			FROM refresh_tokens
 			WHERE token_hash = $1
 			FOR UPDATE`, oldTokenHash,
-		).Scan(&tokenID, &userID, &expiresAt, &revokedAt)
+		).Scan(&tokenID, &userID, &expiresAt, &revokedAt, &revokedReason)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperrors.New(apperrors.CodeUnauthorized, "invalid refresh token")
 		}
@@ -241,20 +245,32 @@ func (s *PostgresUserStore) RotateRefreshToken(
 			return err
 		}
 
-		if revokedAt != nil {
-			// Allow a short grace window for concurrent client tab refreshes before treating
-			// a repeated use of a rotated token as theft requiring full-session revocation.
-			if now.Sub(*revokedAt) > 10*time.Second {
-				tokenReuseDetected = true
-			}
-			return apperrors.New(apperrors.CodeUnauthorized, "refresh token already revoked")
-		}
 		if !expiresAt.After(now) {
 			return apperrors.New(apperrors.CodeUnauthorized, "refresh token expired")
 		}
 
+		if revokedAt != nil {
+			// Concurrent browser tabs that refresh with the same token within the short
+			// grace window after rotation are issued independent replacement tokens; reuse
+			// outside the window or after explicit logout is rejected (and revokes sessions).
+			if revokedReason == "ROTATED" && now.Sub(*revokedAt) <= refreshGraceWindow {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, user_agent, ip_address)
+					VALUES ($1, $2, $3, $4, $5, $6)`,
+					uuid.NewString(), userID, newTokenHash, newExpiresAt.UTC(), truncateStr(userAgent, 256), truncateStr(ipAddr, 64),
+				); err != nil {
+					return err
+				}
+				return nil
+			}
+			if revokedReason == "ROTATED" && now.Sub(*revokedAt) > refreshGraceWindow {
+				tokenReuseDetected = true
+			}
+			return apperrors.New(apperrors.CodeUnauthorized, "refresh token already revoked")
+		}
+
 		if _, err := tx.Exec(ctx, `
-			UPDATE refresh_tokens SET revoked_at = $2 WHERE id = $1`, tokenID, now,
+			UPDATE refresh_tokens SET revoked_at = $2, revoked_reason = 'ROTATED' WHERE id = $1`, tokenID, now,
 		); err != nil {
 			return err
 		}
@@ -270,7 +286,9 @@ func (s *PostgresUserStore) RotateRefreshToken(
 	})
 	if tokenReuseDetected && userID != "" {
 		// Commit revocation outside the rolled-back rotation transaction so compromised sessions are terminated.
-		_ = s.RevokeAllUserTokens(ctx, userID)
+		if revErr := s.RevokeAllUserTokens(ctx, userID); revErr != nil {
+			return UserRecord{}, apperrors.Wrap(apperrors.CodeInternal, "revoke compromised user sessions", revErr)
+		}
 	}
 	if err != nil {
 		return UserRecord{}, err
@@ -296,14 +314,16 @@ func (s *PostgresUserStore) RevokeRefreshToken(ctx context.Context, tokenHash, e
 	if strings.TrimSpace(expectedUserID) != "" {
 		tag, err = s.pool.Exec(ctx, `
 			UPDATE refresh_tokens
-			SET revoked_at = COALESCE(revoked_at, $3)
+			SET revoked_at = COALESCE(revoked_at, $3),
+			    revoked_reason = CASE WHEN revoked_at IS NULL THEN 'LOGOUT' ELSE revoked_reason END
 			WHERE token_hash = $1 AND user_id = $2`,
 			tokenHash, expectedUserID, now,
 		)
 	} else {
 		tag, err = s.pool.Exec(ctx, `
 			UPDATE refresh_tokens
-			SET revoked_at = COALESCE(revoked_at, $2)
+			SET revoked_at = COALESCE(revoked_at, $2),
+			    revoked_reason = CASE WHEN revoked_at IS NULL THEN 'LOGOUT' ELSE revoked_reason END
 			WHERE token_hash = $1`,
 			tokenHash, now,
 		)
@@ -321,7 +341,8 @@ func (s *PostgresUserStore) RevokeRefreshToken(ctx context.Context, tokenHash, e
 func (s *PostgresUserStore) RevokeAllUserTokens(ctx context.Context, userID string) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE refresh_tokens
-		SET revoked_at = COALESCE(revoked_at, $2)
+		SET revoked_at = COALESCE(revoked_at, $2),
+		    revoked_reason = CASE WHEN revoked_at IS NULL THEN 'REVOKED' ELSE revoked_reason END
 		WHERE user_id = $1 AND revoked_at IS NULL`,
 		userID, time.Now().UTC(),
 	)
@@ -399,8 +420,17 @@ func (s *PostgresUserStore) GetUserProfile(ctx context.Context, userID string) (
 
 func truncateStr(s string, maxLen int) string {
 	s = strings.TrimSpace(s)
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(s) <= maxLen {
 		return s
 	}
-	return s[:maxLen]
+	for i, r := range s {
+		w := utf8.RuneLen(r)
+		if i+w > maxLen {
+			return s[:i]
+		}
+	}
+	return s
 }

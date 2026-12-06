@@ -15,6 +15,10 @@ func TestOrderLifecycleTransitionsAndValidation(t *testing.T) {
 		!domain.CanTransition(domain.StatusPartiallyFilled, domain.StatusFilled) {
 		t.Fatal("expected OPEN -> PARTIALLY_FILLED -> FILLED allowed")
 	}
+	if !domain.CanTransition(domain.StatusPendingCancel, domain.StatusOpen) ||
+		!domain.CanTransition(domain.StatusPendingCancel, domain.StatusExpired) {
+		t.Fatal("expected PENDING_CANCEL -> OPEN and PENDING_CANCEL -> EXPIRED allowed")
+	}
 	if domain.CanTransition(domain.StatusFilled, domain.StatusCancelled) {
 		t.Fatal("FILLEd -> CANCELLED must be rejected")
 	}
@@ -28,6 +32,14 @@ func TestOrderLifecycleTransitionsAndValidation(t *testing.T) {
 	}.Normalize()
 	if err := validLimit.ValidateParams(10000); err != nil {
 		t.Fatalf("unexpected validation error: %v", err)
+	}
+
+	excessiveLimit := domain.SubmitInput{
+		UserID: "u1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: "BUY",
+		OrderType: "LIMIT", Quantity: 1, LimitPriceMinor: domain.MaxOrderPriceMinor + 1, IdempotencyKey: "k-maxpx",
+	}
+	if err := excessiveLimit.ValidateParams(10000); err == nil {
+		t.Fatal("expected excessive limit_price above MaxOrderPriceMinor to fail validation")
 	}
 
 	invalidMarketWithPrice := domain.SubmitInput{

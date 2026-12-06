@@ -24,16 +24,29 @@ function mapCandles(rows) {
   return out;
 }
 
-/** Align an analytics series (oldest-first, same length window) to candle times from the tail. */
+/** Align an indicator series (oldest-first) by index when 1:1, or tail-clamped to valid candle times. */
 function align(series, candles, pick) {
+  if (!series?.length || !candles?.length) return [];
   const out = [];
-  const off = candles.length - series.length;
-  series.forEach((p, i) => {
-    const c = candles[off + i];
-    if (!c) return;
+  if (series.length === candles.length) {
+    for (let i = 0; i < series.length; i++) {
+      const p = series[i];
+      const v = pick(p);
+      if (v !== null && v !== undefined && (p.valid === undefined || p.valid)) out.push({ time: candles[i].time, value: v });
+    }
+    return out;
+  }
+  const byTime = new Map(candles.map((c) => [String(c.time), c.time]));
+  const n = Math.min(series.length, candles.length);
+  const cOff = candles.length - n;
+  const sOff = series.length - n;
+  for (let i = 0; i < n; i++) {
+    const p = series[sOff + i];
+    const t = (p.timestamp && byTime.get(String(p.timestamp))) ?? candles[cOff + i]?.time;
+    if (t === undefined) continue;
     const v = pick(p);
-    if (v !== null && v !== undefined && (p.valid === undefined || p.valid)) out.push({ time: c.time, value: v });
-  });
+    if (v !== null && v !== undefined && (p.valid === undefined || p.valid)) out.push({ time: t, value: v });
+  }
   return out;
 }
 
@@ -56,14 +69,20 @@ export default function CandleChart({ symbol, interval, overlays, panes, onCross
   const candles = useMemo(() => (candlesQ.data ? mapCandles(candlesQ.data.candles ?? []) : []), [candlesQ.data]);
 
   const wantInd = overlays.sma || overlays.ema || overlays.bb || panes.rsi || panes.macd;
+  const candleKey = candles.length ? `${candles.length}:${candles[0].time}:${candles[candles.length - 1].time}` : "";
   const indQ = useFetch(
     (signal) =>
       api.indicators(
-        { symbol, interval, limit: LIMIT, indicators: ["SMA", "EMA", "RSI", "MACD", "BOLLINGER"] },
+        {
+          symbol,
+          interval,
+          candles: candles.map((c) => ({ open_time: String(c.time), open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume })),
+          indicators: ["SMA", "EMA", "RSI", "MACD", "BOLLINGER"],
+        },
         signal,
       ),
-    [symbol, interval],
-    { enabled: !!symbol && !!accessToken && !!wantInd },
+    [symbol, interval, candleKey],
+    { enabled: !!symbol && !!accessToken && !!wantInd && candles.length > 0 },
   );
 
   // create chart once

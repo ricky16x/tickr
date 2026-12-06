@@ -14,12 +14,13 @@ var weakSecretMarkers = []string{
 }
 
 // IsProduction reports whether environment names a non-development deployment.
+// It fails closed so any value outside the explicit development allowlist is treated as production-like.
 func IsProduction(environment string) bool {
 	switch strings.ToLower(strings.TrimSpace(environment)) {
-	case "production", "prod", "staging", "stage":
-		return true
-	default:
+	case "", "development", "dev", "local", "test":
 		return false
+	default:
+		return true
 	}
 }
 

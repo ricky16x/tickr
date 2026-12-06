@@ -13,9 +13,11 @@ describe("OrdersTable", () => {
     expect(new Set(names).size).toBe(2);
     expect(names[0]).toMatch(/Cancel BUY 5 RELIANCE at 2945.00, order aaaaaaaa/);
   });
-  it("does not offer Cancel for terminal orders and highlights the new row", () => {
-    const { container } = render(<OrdersTable highlightId="x1" orders={[mk("x1"), mk("x2", { status: "FILLED" })]} />);
-    expect(screen.getAllByRole("button", { name: /^Cancel / })).toHaveLength(1);
+  it("does not offer Cancel for terminal orders, allows retrying PENDING_CANCEL, and highlights the new row", () => {
+    const { container } = render(<OrdersTable highlightId="x1" orders={[mk("x1"), mk("x2", { status: "FILLED" }), mk("x3", { status: "PENDING_CANCEL" })]} />);
+    const buttons = screen.getAllByRole("button", { name: /^Cancel / });
+    expect(buttons).toHaveLength(2);
+    expect(buttons[1]).not.toBeDisabled();
     expect(container.querySelector("tr.flash-up")).not.toBeNull();
   });
 });

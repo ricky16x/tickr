@@ -7,7 +7,7 @@ import { CURRENCY_SYMBOL, formatMinor, notionalMinor, parseDecimalToMinor } from
 import { useToast } from "@/components/ui";
 
 const TYPES = ["MARKET", "LIMIT", "STOP_MARKET", "STOP_LIMIT"];
-const TIFS = ["DAY", "GTC", "IOC", "FOK"];
+const TIFS = ["DAY", "GTC", "IOC"];
 
 export default function OrderTicket({ instrument, price, onPlaced }) {
   const { accessToken } = useAuth();
@@ -23,12 +23,25 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
   const idem = useRef(newIdempotencyKey()); // one key per ticket attempt => safe retries
   const qtyRef = useRef(null);
   const quote = useQuote(instrument?.symbol);
+  const resetKey = () => {
+    idem.current = newIdempotencyKey();
+  };
 
   useEffect(() => {
-    if (price !== undefined && price !== null) setLimit(String(price));
+    setLimit("");
+    setStop("");
+    setErrors({});
+    resetKey();
+  }, [instrument?.id, instrument?.symbol]);
+
+  useEffect(() => {
+    if (price !== undefined && price !== null) {
+      setLimit(String(price));
+      resetKey();
+    }
   }, [price]);
-  useHotkey("b", () => setSide("BUY"));
-  useHotkey("s", () => setSide("SELL"));
+  useHotkey("b", () => (setSide("BUY"), resetKey()));
+  useHotkey("s", () => (setSide("SELL"), resetKey()));
   useHotkey("q", (e) => (e.preventDefault(), qtyRef.current?.focus()));
 
   const cur = instrument?.currency ?? "INR";
@@ -37,15 +50,15 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
 
   const refPrice = type === "MARKET" || type === "STOP_MARKET" ? quote?.last ?? null : limit || null;
   const estMinor = useMemo(() => {
-    const q = Number.isInteger(Number(qty)) ? qty : null;
+    const q = /^\d+$/.test(qty) && BigInt(qty) > 0n ? qty : null;
     return refPrice && q ? notionalMinor(refPrice, q) : null;
   }, [refPrice, qty]);
 
   function validate() {
     const e = {};
-    const lot = instrument?.lot_size || 1;
+    const lot = BigInt(instrument?.lot_size || 1);
     if (!/^\d+$/.test(qty) || BigInt(qty) <= 0n) e.qty = "Whole-number quantity > 0";
-    else if (Number(qty) % lot !== 0) e.qty = `Must be a multiple of lot size ${lot}`;
+    else if (BigInt(qty) % lot !== 0n) e.qty = `Must be a multiple of lot size ${lot}`;
     const needLimit = type === "LIMIT" || type === "STOP_LIMIT";
     const needStop = type === "STOP_MARKET" || type === "STOP_LIMIT";
     const tick = BigInt(instrument?.tick_size_minor || 1);
@@ -84,7 +97,12 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
       onPlaced?.(o);
       bal.reload();
     } catch (err) {
-      show(err.message, "error"); // keep the same key: a network retry must not double-submit
+      // Keep the same key ONLY for network errors or 5xx outages so retries do not double-submit;
+      // regenerate after any 4xx business/validation rejection so edits can be resubmitted cleanly.
+      if (err?.status >= 400 && err.status < 500) {
+        resetKey();
+      }
+      show(err.message, "error");
     } finally {
       setPending(false);
     }
@@ -97,43 +115,43 @@ export default function OrderTicket({ instrument, price, onPlaced }) {
         {toast?.text}
       </div>
       <div className="grid grid-cols-2 gap-px">
-        <button type="button" className={`btn ${side === "BUY" ? "btn-buy" : ""}`} aria-pressed={side === "BUY"} onClick={() => setSide("BUY")}>
+        <button type="button" className={`btn ${side === "BUY" ? "btn-buy" : ""}`} aria-pressed={side === "BUY"} onClick={() => (setSide("BUY"), resetKey())}>
           Buy <kbd className="font-mono opacity-80">B</kbd>
         </button>
-        <button type="button" className={`btn ${side === "SELL" ? "btn-sell" : ""}`} aria-pressed={side === "SELL"} onClick={() => setSide("SELL")}>
+        <button type="button" className={`btn ${side === "SELL" ? "btn-sell" : ""}`} aria-pressed={side === "SELL"} onClick={() => (setSide("SELL"), resetKey())}>
           Sell <kbd className="font-mono opacity-80">S</kbd>
         </button>
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
           <label className="lbl" htmlFor="ot-type">Type</label>
-          <select id="ot-type" className="field" value={type} onChange={(e) => setType(e.target.value)}>
+          <select id="ot-type" className="field" value={type} onChange={(e) => (setType(e.target.value), resetKey())}>
             {TYPES.map((t) => <option key={t}>{t}</option>)}
           </select>
         </div>
         <div>
           <label className="lbl" htmlFor="ot-tif">Time in force</label>
-          <select id="ot-tif" className="field" value={tif} onChange={(e) => setTif(e.target.value)}>
+          <select id="ot-tif" className="field" value={tif} onChange={(e) => (setTif(e.target.value), resetKey())}>
             {TIFS.map((t) => <option key={t}>{t}</option>)}
           </select>
         </div>
       </div>
       <div>
         <label className="lbl" htmlFor="ot-qty">Quantity <span className="normal-case text-fg-faint">(Q)</span></label>
-        <input id="ot-qty" ref={qtyRef} className="field num !text-left" inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value.trim())} aria-invalid={!!errors.qty} />
+        <input id="ot-qty" ref={qtyRef} className="field num !text-left" inputMode="numeric" value={qty} onChange={(e) => (setQty(e.target.value.trim()), resetKey())} aria-invalid={!!errors.qty} />
         {err("qty")}
       </div>
       {(type === "LIMIT" || type === "STOP_LIMIT") && (
         <div>
           <label className="lbl" htmlFor="ot-limit">Limit price</label>
-          <input id="ot-limit" className="field num !text-left" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value.trim())} aria-invalid={!!errors.limit} />
+          <input id="ot-limit" className="field num !text-left" inputMode="decimal" value={limit} onChange={(e) => (setLimit(e.target.value.trim()), resetKey())} aria-invalid={!!errors.limit} />
           {err("limit")}
         </div>
       )}
       {(type === "STOP_MARKET" || type === "STOP_LIMIT") && (
         <div>
           <label className="lbl" htmlFor="ot-stop">Stop price</label>
-          <input id="ot-stop" className="field num !text-left" inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value.trim())} aria-invalid={!!errors.stop} />
+          <input id="ot-stop" className="field num !text-left" inputMode="decimal" value={stop} onChange={(e) => (setStop(e.target.value.trim()), resetKey())} aria-invalid={!!errors.stop} />
           {err("stop")}
         </div>
       )}

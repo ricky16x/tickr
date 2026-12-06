@@ -68,10 +68,11 @@ func ParseDecimal(raw string, currency Currency) (Money, error) {
 		return Money{}, ErrInvalidDecimal
 	}
 	neg := false
-	if s[0] == '-' {
+	switch s[0] {
+	case '-':
 		neg = true
 		s = s[1:]
-	} else if s[0] == '+' {
+	case '+':
 		s = s[1:]
 	}
 	if s == "" {
@@ -85,6 +86,12 @@ func ParseDecimal(raw string, currency Currency) (Money, error) {
 	wholeStr := parts[0]
 	if wholeStr == "" {
 		wholeStr = "0"
+	} else {
+		for i := 0; i < len(wholeStr); i++ {
+			if wholeStr[i] < '0' || wholeStr[i] > '9' {
+				return Money{}, ErrInvalidDecimal
+			}
+		}
 	}
 	whole, err := strconv.ParseInt(wholeStr, 10, 64)
 	if err != nil || whole < 0 {

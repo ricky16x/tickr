@@ -44,16 +44,41 @@ describe("ManagedSocket", () => {
     s.stop();
   });
 
-  it("reconnects with backoff after an unexpected close", async () => {
+  it("reconnects with increasing backoff if closed immediately after open", async () => {
     const { ManagedSocket } = await import("./ws");
     const s = new ManagedSocket("/ws/v1/market", {});
     s.start();
     FakeWS.instances[0].open();
     FakeWS.instances[0].close();
     expect(FakeWS.instances).toHaveLength(1);
+    vi.advanceTimersByTime(250);
+    expect(FakeWS.instances).toHaveLength(2);
+    // Second immediate close must back off to 500ms, NOT reset to 250ms
+    FakeWS.instances[1].open();
+    FakeWS.instances[1].close();
     vi.advanceTimersByTime(300);
     expect(FakeWS.instances).toHaveLength(2);
+    vi.advanceTimersByTime(250);
+    expect(FakeWS.instances).toHaveLength(3);
     s.stop();
+  });
+
+  it("fetches WS tickets through same-origin /gw/api/v1/ws/ticket and resets private events cleanly", async () => {
+    const { setSession, clearSession } = await import("./auth");
+    const { ManagedSocket, privateEvents, resetPrivateEvents } = await import("./ws");
+    const f = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ticket: "tic-1" }) });
+    vi.stubGlobal("fetch", f);
+    setSession({ access_token: "tok-1", refresh_token: "r1", user: { id: "u1" } });
+    const priv = new ManagedSocket("/ws/v1/orders", { needsAuth: true });
+    priv.start();
+    await Promise.resolve();
+    expect(f.mock.calls[0][0]).toBe("/gw/api/v1/ws/ticket");
+    priv.stop();
+
+    privateEvents.set({ orders: 2, portfolio: 1, lastOrderEvent: { type: "x" }, riskAlerts: [{ id: 1 }], lastTrade: { id: 2 } });
+    resetPrivateEvents();
+    expect(privateEvents.get()).toEqual({ orders: 0, portfolio: 0, lastOrderEvent: null, riskAlerts: [], lastTrade: null });
+    clearSession();
   });
 
   it("re-sends active subscriptions when the market socket reopens", async () => {

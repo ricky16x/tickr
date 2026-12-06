@@ -67,7 +67,9 @@ var validTransitions = map[string]map[string]bool{
 		StatusExpired:         true,
 	},
 	StatusPendingCancel: {
+		StatusOpen:            true,
 		StatusCancelled:       true,
+		StatusExpired:         true,
 		StatusFilled:          true,
 		StatusPartiallyFilled: true,
 	},
@@ -170,6 +172,10 @@ func (s SubmitInput) InstrumentID() string {
 	return s.ExchangeID + ":" + s.Symbol
 }
 
+// MaxOrderPriceMinor bounds per-unit prices at 10^11 minor units (1 billion currency units)
+// so integer risk multiplications stay well within signed 64-bit bounds.
+const MaxOrderPriceMinor int64 = 1_000_000_000_00
+
 // ValidateParams verifies order parameters before external lookups.
 func (s SubmitInput) ValidateParams(maxQty int64) error {
 	if strings.TrimSpace(s.UserID) == "" {
@@ -206,9 +212,15 @@ func (s SubmitInput) ValidateParams(maxQty int64) error {
 		if s.LimitPriceMinor <= 0 || s.StopPriceMinor != 0 {
 			return apperrors.New(apperrors.CodeInvalidArgument, "LIMIT order requires positive limit_price and no stop_price")
 		}
+		if s.LimitPriceMinor > MaxOrderPriceMinor {
+			return apperrors.New(apperrors.CodeInvalidArgument, fmt.Sprintf("limit_price exceeds maximum allowed price %d", MaxOrderPriceMinor))
+		}
 	case OrderTypeStopMarket:
 		if s.StopPriceMinor <= 0 || s.LimitPriceMinor != 0 {
 			return apperrors.New(apperrors.CodeInvalidArgument, "STOP_MARKET order requires positive stop_price and no limit_price")
+		}
+		if s.StopPriceMinor > MaxOrderPriceMinor {
+			return apperrors.New(apperrors.CodeInvalidArgument, fmt.Sprintf("stop_price exceeds maximum allowed price %d", MaxOrderPriceMinor))
 		}
 		if s.TimeInForce == TIFIOC {
 			return apperrors.New(apperrors.CodeInvalidArgument, "STOP_MARKET order cannot use IOC time_in_force")
@@ -216,6 +228,9 @@ func (s SubmitInput) ValidateParams(maxQty int64) error {
 	case OrderTypeStopLimit:
 		if s.StopPriceMinor <= 0 || s.LimitPriceMinor <= 0 {
 			return apperrors.New(apperrors.CodeInvalidArgument, "STOP_LIMIT order requires positive limit_price and stop_price")
+		}
+		if s.LimitPriceMinor > MaxOrderPriceMinor || s.StopPriceMinor > MaxOrderPriceMinor {
+			return apperrors.New(apperrors.CodeInvalidArgument, fmt.Sprintf("limit_price and stop_price cannot exceed %d", MaxOrderPriceMinor))
 		}
 		if s.TimeInForce == TIFIOC {
 			return apperrors.New(apperrors.CodeInvalidArgument, "STOP_LIMIT order cannot use IOC time_in_force")

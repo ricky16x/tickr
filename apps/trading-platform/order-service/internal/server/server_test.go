@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -133,30 +134,6 @@ func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStat
 	return ord, nil
 }
 
-type fakeSecurities struct {
-	mu      sync.Mutex
-	secHold map[string]int64
-}
-
-func newFakeSecurities() *fakeSecurities {
-	return &fakeSecurities{secHold: make(map[string]int64)}
-}
-
-func (f *fakeSecurities) ReserveSecurities(_ context.Context, _, _, _, _, _ string, qty int64) (string, error) {
-	id := "sec-" + uuid.NewString()
-	f.mu.Lock()
-	f.secHold[id] = qty
-	f.mu.Unlock()
-	return id, nil
-}
-
-func (f *fakeSecurities) ReleaseSecurities(_ context.Context, resID string, qty int64, _ bool) error {
-	f.mu.Lock()
-	f.secHold[resID] -= qty
-	f.mu.Unlock()
-	return nil
-}
-
 func (m *memOrderStore) GetOrder(_ context.Context, userID, orderID string) (domain.Order, []domain.OrderEvent, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -165,7 +142,7 @@ func (m *memOrderStore) GetOrder(_ context.Context, userID, orderID string) (dom
 		return domain.Order{}, nil, apperrors.New(apperrors.CodeNotFound, "order not found")
 	}
 	if userID != "" && ord.UserID != userID {
-		return domain.Order{}, nil, apperrors.New(apperrors.CodeForbidden, "forbidden")
+		return domain.Order{}, nil, apperrors.New(apperrors.CodeNotFound, "order not found")
 	}
 	return ord, m.events[orderID], nil
 }
@@ -173,13 +150,45 @@ func (m *memOrderStore) GetOrder(_ context.Context, userID, orderID string) (dom
 func (m *memOrderStore) ListOrders(_ context.Context, f store.ListOrdersFilter) ([]domain.Order, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []domain.Order
-	for _, o := range m.orders {
-		if o.UserID == f.UserID {
-			out = append(out, o)
+	statusAllow := map[string]bool(nil)
+	if st := strings.ToUpper(strings.TrimSpace(f.Status)); st != "" {
+		statusAllow = make(map[string]bool)
+		if st == "ACTIVE" {
+			for _, s := range []string{domain.StatusPendingValidation, domain.StatusAccepted, domain.StatusOpen, domain.StatusPartiallyFilled, domain.StatusPendingCancel} {
+				statusAllow[s] = true
+			}
+		} else {
+			for _, part := range strings.Split(st, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					statusAllow[p] = true
+				}
+			}
 		}
 	}
-	return out, len(out), nil
+	var all []domain.Order
+	for _, o := range m.orders {
+		if o.UserID != f.UserID {
+			continue
+		}
+		if f.Symbol != "" && !strings.EqualFold(o.Symbol, f.Symbol) {
+			continue
+		}
+		if statusAllow != nil && !statusAllow[o.Status] {
+			continue
+		}
+		all = append(all, o)
+	}
+	total := len(all)
+	offset := max(f.Offset, 0)
+	if offset >= len(all) {
+		return nil, total, nil
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	end := min(len(all), offset+limit)
+	return all[offset:end], total, nil
 }
 
 func (m *memOrderStore) EnqueueReleaseTask(_ context.Context, task domain.ReleaseTask) (bool, error) {
@@ -328,13 +337,13 @@ func TestOrderHTTPIdempotencyAuthOwnershipAndCancellation(t *testing.T) {
 		t.Fatalf("expected 409 on idempotency payload mismatch, got %d", conflictRec.Code)
 	}
 
-	// 5. User B cannot view or cancel User A's order (403 Forbidden)
+	// 5. User B cannot view or cancel User A's order (404 Not Found avoids order existence leak)
 	forbidGet := httptest.NewRequest(http.MethodGet, "/api/v1/orders/"+dto1.OrderID, nil)
 	forbidGet.Header.Set("Authorization", "Bearer "+tokB)
 	forbidRec := httptest.NewRecorder()
 	h.ServeHTTP(forbidRec, forbidGet)
-	if forbidRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for User B reading User A order, got %d", forbidRec.Code)
+	if forbidRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for User B reading User A order, got %d", forbidRec.Code)
 	}
 
 	// 6. User A cancels open order -> 200 CANCELLED, second cancel rejected (409)
@@ -521,6 +530,99 @@ func TestCoordinatorPriceCapReservationKeyAndAmbiguousTimeout(t *testing.T) {
 	if err != nil || swept != 1 {
 		t.Fatalf("expected sweeper to complete 1 release task, got swept=%d err=%v", swept, err)
 	}
+}
+
+type alreadyExistsOrderStore struct {
+	*memOrderStore
+}
+
+func (a *alreadyExistsOrderStore) CreateAcceptedOrderWithOutbox(ctx context.Context, ord domain.Order) error {
+	// Simulate the race where the first in-flight request persisted ord just before
+	// this reclaimed-idempotency retry attempted its insert.
+	_ = a.memOrderStore.CreateAcceptedOrderWithOutbox(ctx, ord)
+	live := ord
+	live.Status = domain.StatusOpen
+	a.memOrderStore.mu.Lock()
+	a.memOrderStore.orders[ord.ID] = live
+	a.memOrderStore.mu.Unlock()
+	return apperrors.New(apperrors.CodeAlreadyExists, "duplicate order")
+}
+
+func TestCoordinatorCancelRevertKafkaDropAndDuplicateRace(t *testing.T) {
+	st := newMemOrderStore()
+	lg := &trackingLedger{}
+	cm := &captureMatching{}
+	coord := service.NewCoordinator(st, riskWithCash{cash: 10000}, lg, cm, nil)
+
+	// 1. Place an OPEN order then fail CancelOrder -> must revert PENDING_CANCEL back to OPEN.
+	ord, code, _, err := coord.SubmitOrder(context.Background(), domain.SubmitInput{
+		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeLimit,
+		TimeInForce: domain.TIFDay, Quantity: 2, LimitPriceMinor: 5000, IdempotencyKey: "k-cxl-revert",
+	})
+	if err != nil || code != http.StatusCreated || ord.Status != domain.StatusOpen {
+		t.Fatalf("expected OPEN order, got status=%s code=%d err=%v", ord.Status, code, err)
+	}
+
+	cm.enqueueErr = status.Error(codes.Unavailable, "matching down")
+	if _, err := coord.CancelOrder(context.Background(), "user-1", ord.ID, "corr-1"); err == nil {
+		t.Fatal("expected CancelOrder error when matching unavailable")
+	}
+	afterErr, _, gErr := st.GetOrder(context.Background(), "user-1", ord.ID)
+	if gErr != nil || afterErr.Status != domain.StatusOpen {
+		t.Fatalf("expected status reverted to OPEN after cancel error, got %s err=%v", afterErr.Status, gErr)
+	}
+
+	// Reject cancel (Accepted: false) also reverts PENDING_CANCEL -> OPEN.
+	cm.enqueueErr = nil
+	cmReject := &rejectCancelMatching{}
+	coordReject := service.NewCoordinator(st, riskWithCash{cash: 10000}, lg, cmReject, nil)
+	if _, err := coordReject.CancelOrder(context.Background(), "user-1", ord.ID, "corr-2"); err == nil {
+		t.Fatal("expected CancelOrder rejection error")
+	}
+	afterRej, _, gErr := st.GetOrder(context.Background(), "user-1", ord.ID)
+	if gErr != nil || afterRej.Status != domain.StatusOpen {
+		t.Fatalf("expected status reverted to OPEN after cancel rejection, got %s err=%v", afterRej.Status, gErr)
+	}
+
+	// 2. Out-of-order / invalid Kafka transition returns nil instead of failing consumer loop.
+	invalidPayload, _ := json.Marshal(map[string]any{
+		"order_id": ord.ID,
+		"user_id":  "user-1",
+		"status":   domain.StatusAccepted, // cannot go OPEN -> ACCEPTED
+	})
+	if err := coord.HandleMatchingKafkaEvent(context.Background(), "trading.orders.updated", "", events.Envelope{
+		ProducerID: "matching-engine",
+		Payload:    invalidPayload,
+	}); err != nil {
+		t.Fatalf("expected invalid Kafka transition to be dropped cleanly (nil), got %v", err)
+	}
+
+	// 3. Reclaimed idempotency key racing into CreateAcceptedOrderWithOutbox CodeAlreadyExists must NOT release live reservation.
+	raceStore := &alreadyExistsOrderStore{memOrderStore: st}
+	raceLedger := &trackingLedger{}
+	raceCoord := service.NewCoordinator(raceStore, riskWithCash{cash: 10000}, raceLedger, cm, nil)
+	racedOrd, code, _, err := raceCoord.SubmitOrder(context.Background(), domain.SubmitInput{
+		UserID: "user-1", ExchangeID: "NSE-SIM", Symbol: "RELIANCE", Side: domain.SideBuy, OrderType: domain.OrderTypeLimit,
+		TimeInForce: domain.TIFDay, Quantity: 2, LimitPriceMinor: 5000, IdempotencyKey: "k-dup-race",
+	})
+	if err != nil || code != http.StatusCreated || racedOrd.Status != domain.StatusOpen {
+		t.Fatalf("expected recovered OPEN order on CodeAlreadyExists race, got status=%s code=%d err=%v", racedOrd.Status, code, err)
+	}
+	if raceLedger.releaseCalls != 0 {
+		t.Fatalf("must not release reservation on duplicate-order race, releaseCalls=%d", raceLedger.releaseCalls)
+	}
+}
+
+type rejectCancelMatching struct {
+	captureMatching
+}
+
+func (r *rejectCancelMatching) EnqueueCommand(_ context.Context, req *matchingv1.EnqueueCommandRequest, _ ...grpc.CallOption) (*matchingv1.EnqueueCommandResponse, error) {
+	return &matchingv1.EnqueueCommandResponse{
+		CommandId:       req.GetCommandId(),
+		Accepted:        false,
+		RejectionReason: "book lock contention",
+	}, nil
 }
 
 type riskWithCash struct{ cash int64 }

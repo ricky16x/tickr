@@ -94,6 +94,21 @@ export const api = {
   submitOrder: (order, idempotencyKey) =>
     request("/api/v1/orders", { method: "POST", body: order, headers: { "Idempotency-Key": idempotencyKey } }),
   orders: (q, signal) => request(`/api/v1/orders${qs(q)}`, { signal }),
+  allOrders: async (q = {}, signal) => {
+    const limit = 200;
+    let offset = 0;
+    const all = [];
+    let total = 0;
+    while (offset < 2000) {
+      const res = await request(`/api/v1/orders${qs({ ...q, limit, offset })}`, { signal });
+      const page = res?.orders ?? [];
+      total = res?.total ?? page.length;
+      all.push(...page);
+      if (page.length < limit || all.length >= total) break;
+      offset += page.length;
+    }
+    return { orders: all, total };
+  },
   order: (id, signal) => request(`/api/v1/orders/${encodeURIComponent(id)}`, { signal }),
   cancelOrder: (id) => request(`/api/v1/orders/${encodeURIComponent(id)}`, { method: "DELETE" }),
 

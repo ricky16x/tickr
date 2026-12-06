@@ -128,7 +128,16 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 		}
 	}
 
-	orderHandler := verifiedProxyHandler(cfg.Tokens, orderProxy, "order service unavailable")
+	orderLimiter := newUserWindowLimiter(120, 10*time.Second)
+	orderHandler := requireJWT(cfg.Tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
+		if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+			if !orderLimiter.allow(claims.UserID, time.Now().UTC()) {
+				writeGatewayError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many order mutations; retry shortly")
+				return
+			}
+		}
+		serveVerifiedProxy(w, r, claims, orderProxy, "order service unavailable")
+	})
 	mux.HandleFunc("/api/v1/orders", orderHandler)
 	mux.HandleFunc("/api/v1/orders/", orderHandler)
 
@@ -271,14 +280,18 @@ func NewGatewayHandler(cfg GatewayConfig) http.Handler {
 	return withGatewayHeaders(mux)
 }
 
+func serveVerifiedProxy(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims, proxy *httputil.ReverseProxy, unavailMsg string) {
+	if proxy == nil {
+		writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", unavailMsg)
+		return
+	}
+	r = r.WithContext(context.WithValue(r.Context(), verifiedUserIDCtxKey{}, claims.UserID))
+	proxy.ServeHTTP(w, r)
+}
+
 func verifiedProxyHandler(tokens *pkgauth.TokenManager, proxy *httputil.ReverseProxy, unavailMsg string) http.HandlerFunc {
 	return requireJWT(tokens, func(w http.ResponseWriter, r *http.Request, claims *pkgauth.TokenClaims) {
-		if proxy == nil {
-			writeGatewayError(w, http.StatusServiceUnavailable, "UNAVAILABLE", unavailMsg)
-			return
-		}
-		r = r.WithContext(context.WithValue(r.Context(), verifiedUserIDCtxKey{}, claims.UserID))
-		proxy.ServeHTTP(w, r)
+		serveVerifiedProxy(w, r, claims, proxy, unavailMsg)
 	})
 }
 
@@ -338,16 +351,53 @@ func extractHeaderWSToken(r *http.Request) (string, bool) {
 	return "", false
 }
 
+type userWindowEntry struct {
+	count   int
+	resetAt time.Time
+}
+
+type userWindowLimiter struct {
+	mu      sync.Mutex
+	max     int
+	window  time.Duration
+	entries map[string]userWindowEntry
+}
+
+func newUserWindowLimiter(max int, window time.Duration) *userWindowLimiter {
+	return &userWindowLimiter{max: max, window: window, entries: make(map[string]userWindowEntry)}
+}
+
+func (l *userWindowLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[key]
+	if !ok || now.After(e.resetAt) {
+		e = userWindowEntry{resetAt: now.Add(l.window)}
+	}
+	if e.count >= l.max {
+		l.entries[key] = e
+		return false
+	}
+	e.count++
+	l.entries[key] = e
+	return true
+}
+
 type wsTicketEntry struct {
 	userID    string
 	expiresAt time.Time
 }
 
+const defaultMaxWSTicketsPerUser = 8
+
 type wsTicketStore struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	maxSize int
-	entries map[string]wsTicketEntry
+	mu         sync.Mutex
+	ttl        time.Duration
+	maxSize    int
+	maxPerUser int
+	entries    map[string]wsTicketEntry
+	order      []string
+	perUser    map[string][]string
 }
 
 func newWSTicketStore(ttl time.Duration, maxSize int) *wsTicketStore {
@@ -358,9 +408,32 @@ func newWSTicketStore(ttl time.Duration, maxSize int) *wsTicketStore {
 		maxSize = 10000
 	}
 	return &wsTicketStore{
-		ttl:     ttl,
-		maxSize: maxSize,
-		entries: make(map[string]wsTicketEntry),
+		ttl:        ttl,
+		maxSize:    maxSize,
+		maxPerUser: defaultMaxWSTicketsPerUser,
+		entries:    make(map[string]wsTicketEntry),
+		perUser:    make(map[string][]string),
+	}
+}
+
+func (s *wsTicketStore) deleteTicketLocked(tok string) {
+	entry, ok := s.entries[tok]
+	if !ok {
+		return
+	}
+	delete(s.entries, tok)
+	if q := s.perUser[entry.userID]; len(q) > 0 {
+		kept := q[:0]
+		for _, id := range q {
+			if id != tok {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.perUser, entry.userID)
+		} else {
+			s.perUser[entry.userID] = kept
+		}
 	}
 }
 
@@ -369,20 +442,54 @@ func (s *wsTicketStore) Issue(userID string) string {
 	tok := uuid.NewString()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if q := s.perUser[userID]; len(q) > 0 {
+		for len(q) > 0 {
+			head := q[0]
+			e, exists := s.entries[head]
+			if !exists {
+				q = q[1:]
+				continue
+			}
+			if now.After(e.expiresAt) || len(q) >= s.maxPerUser {
+				delete(s.entries, head)
+				q = q[1:]
+				continue
+			}
+			break
+		}
+		if len(q) == 0 {
+			delete(s.perUser, userID)
+		} else {
+			s.perUser[userID] = q
+		}
+	}
+
 	if len(s.entries) >= s.maxSize {
 		for k, v := range s.entries {
 			if now.After(v.expiresAt) {
-				delete(s.entries, k)
+				s.deleteTicketLocked(k)
 			}
 		}
-		for len(s.entries) >= s.maxSize {
-			for k := range s.entries {
-				delete(s.entries, k)
-				break
+		for len(s.entries) >= s.maxSize && len(s.order) > 0 {
+			oldest := s.order[0]
+			s.order = s.order[1:]
+			s.deleteTicketLocked(oldest)
+		}
+	} else if len(s.order) > s.maxSize*2 {
+		// Periodically compact consumed/expired entries from the global FIFO slice.
+		compacted := s.order[:0]
+		for _, id := range s.order {
+			if _, ok := s.entries[id]; ok {
+				compacted = append(compacted, id)
 			}
 		}
+		s.order = compacted
 	}
+
 	s.entries[tok] = wsTicketEntry{userID: userID, expiresAt: now.Add(s.ttl)}
+	s.order = append(s.order, tok)
+	s.perUser[userID] = append(s.perUser[userID], tok)
 	return tok
 }
 
@@ -394,7 +501,7 @@ func (s *wsTicketStore) Consume(ticket string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	delete(s.entries, ticket)
+	s.deleteTicketLocked(ticket)
 	if now.After(entry.expiresAt) {
 		return "", false
 	}

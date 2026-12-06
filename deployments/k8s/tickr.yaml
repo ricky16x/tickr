@@ -829,7 +829,7 @@ data:
     CREATE TABLE IF NOT EXISTS candles (
         exchange_id   TEXT NOT NULL,
         symbol        TEXT NOT NULL,
-        interval_code TEXT NOT NULL CHECK (interval_code IN ('1m', '5m', '15m', '1h', '1d')),
+        interval_code TEXT NOT NULL CHECK (interval_code IN ('1m', '5m', '15m', '30m', '1h', '1d')),
         open_time     TIMESTAMPTZ NOT NULL,
         open_minor    BIGINT NOT NULL CHECK (open_minor > 0),
         high_minor    BIGINT NOT NULL CHECK (high_minor > 0),
@@ -839,6 +839,10 @@ data:
         tick_count    INTEGER NOT NULL CHECK (tick_count > 0),
         PRIMARY KEY (exchange_id, symbol, interval_code, open_time)
     );
+
+    ALTER TABLE candles DROP CONSTRAINT IF EXISTS candles_interval_code_check;
+    ALTER TABLE candles ADD CONSTRAINT candles_interval_code_check
+        CHECK (interval_code IN ('1m', '5m', '15m', '30m', '1h', '1d'));
 
     CREATE INDEX IF NOT EXISTS ix_candles_lookup
         ON candles (exchange_id, symbol, interval_code, open_time DESC);
@@ -917,11 +921,6 @@ data:
         ('NSE-SIM', 'OPEN',   '2026-12-01T04:00:00Z'),
         ('US-SIM',  'CLOSED', '2026-12-01T04:00:00Z')
     ON CONFLICT (exchange_id) DO NOTHING;
-  000004_candles_30m_interval.up.sql: |
-    -- Extend candles interval_code check constraint to include 30m intervals.
-    ALTER TABLE candles DROP CONSTRAINT IF EXISTS candles_interval_code_check;
-    ALTER TABLE candles ADD CONSTRAINT candles_interval_code_check
-        CHECK (interval_code IN ('1m', '5m', '15m', '30m', '1h', '1d'));
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -978,15 +977,19 @@ data:
     );
 
     CREATE TABLE IF NOT EXISTS refresh_tokens (
-        id         TEXT PRIMARY KEY,
-        user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        token_hash TEXT NOT NULL UNIQUE,
-        expires_at TIMESTAMPTZ NOT NULL,
-        revoked_at TIMESTAMPTZ,
-        user_agent TEXT NOT NULL DEFAULT '',
-        ip_address TEXT NOT NULL DEFAULT '',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        id             TEXT PRIMARY KEY,
+        user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash     TEXT NOT NULL UNIQUE,
+        expires_at     TIMESTAMPTZ NOT NULL,
+        revoked_at     TIMESTAMPTZ,
+        revoked_reason TEXT NOT NULL DEFAULT '',
+        user_agent     TEXT NOT NULL DEFAULT '',
+        ip_address     TEXT NOT NULL DEFAULT '',
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE refresh_tokens
+        ADD COLUMN IF NOT EXISTS revoked_reason TEXT NOT NULL DEFAULT '';
 
     CREATE INDEX IF NOT EXISTS ix_refresh_tokens_user_exp
         ON refresh_tokens (user_id, expires_at);
@@ -1093,12 +1096,16 @@ data:
         request_hash     TEXT NOT NULL,
         order_id         TEXT REFERENCES orders(id) ON DELETE SET NULL,
         processing_state TEXT NOT NULL CHECK (processing_state IN ('IN_PROGRESS', 'COMPLETED', 'FAILED')),
+        attempt          INT NOT NULL DEFAULT 1,
         response_status  INT NOT NULL DEFAULT 0,
         response_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
         created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (user_id, idempotency_key)
     );
+
+    ALTER TABLE order_idempotency_keys
+        ADD COLUMN IF NOT EXISTS attempt INT NOT NULL DEFAULT 1;
 
     CREATE INDEX IF NOT EXISTS ix_order_idempotency_created
         ON order_idempotency_keys (created_at DESC);
@@ -1141,6 +1148,30 @@ data:
     CREATE INDEX IF NOT EXISTS ix_security_reservations_account_inst
         ON security_reservations (account_id, instrument_id, status);
 
+    CREATE TABLE IF NOT EXISTS order_release_tasks (
+        order_id             TEXT PRIMARY KEY,
+        user_id              TEXT NOT NULL,
+        account_id           TEXT NOT NULL DEFAULT '',
+        side                 TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+        currency             TEXT NOT NULL DEFAULT '',
+        reservation_id       TEXT NOT NULL,
+        correlation_id       TEXT NOT NULL DEFAULT '',
+        release_amount_minor BIGINT NOT NULL CHECK (release_amount_minor >= 0),
+        expire               BOOLEAN NOT NULL DEFAULT FALSE,
+        idempotency_key      TEXT NOT NULL,
+        status               TEXT NOT NULL CHECK (status IN ('PENDING', 'DONE')) DEFAULT 'PENDING',
+        attempts             INT NOT NULL DEFAULT 0,
+        last_error           TEXT NOT NULL DEFAULT '',
+        next_attempt_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        completed_at         TIMESTAMPTZ,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS ix_order_release_tasks_pending
+        ON order_release_tasks (next_attempt_at ASC)
+        WHERE status = 'PENDING';
+
     CREATE TABLE IF NOT EXISTS order_outbox (
         id              TEXT PRIMARY KEY,
         event_id        TEXT NOT NULL UNIQUE,
@@ -1149,17 +1180,30 @@ data:
         event_type      TEXT NOT NULL,
         aggregate_id    TEXT NOT NULL,
         payload         JSONB NOT NULL,
-        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
         retry_count     INT NOT NULL DEFAULT 0,
         next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_error      TEXT NOT NULL DEFAULT '',
+        locked_by       TEXT NOT NULL DEFAULT '',
+        locked_until    TIMESTAMPTZ,
         published_at    TIMESTAMPTZ,
         created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE order_outbox
+        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+    ALTER TABLE order_outbox DROP CONSTRAINT IF EXISTS order_outbox_status_check;
+    ALTER TABLE order_outbox
+        ADD CONSTRAINT order_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
     CREATE INDEX IF NOT EXISTS ix_order_outbox_pending
         ON order_outbox (next_attempt_at ASC)
         WHERE status = 'PENDING';
+
+    CREATE INDEX IF NOT EXISTS ix_order_outbox_pending_lease
+        ON order_outbox (partition_key, created_at ASC, id ASC)
+        WHERE status IN ('PENDING', 'FAILED');
   000004_matching_engine_schema.up.sql: |
     -- Phase 6: Matching Engine Durable Commands, Trades, Event Log, Snapshots, and Outbox (tickr_trading)
 
@@ -1168,12 +1212,28 @@ data:
         instrument_id   TEXT NOT NULL,
         order_id        TEXT NOT NULL,
         command_type    TEXT NOT NULL CHECK (command_type IN ('SUBMIT', 'CANCEL', 'MODIFY', 'EXPIRE', 'PRICE_TICK', 'SYNTHETIC_BOOK')),
-        sequence_number BIGINT NOT NULL CHECK (sequence_number > 0),
+        sequence_number BIGINT NOT NULL CHECK (sequence_number >= 0),
+        log_ordinal     BIGSERIAL,
         payload         JSONB NOT NULL DEFAULT '{}'::jsonb,
         result_payload  JSONB NOT NULL DEFAULT '{}'::jsonb,
-        processed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE (instrument_id, sequence_number)
+        processed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE matching_commands
+        ADD COLUMN IF NOT EXISTS log_ordinal BIGSERIAL;
+    ALTER TABLE matching_commands
+        DROP CONSTRAINT IF EXISTS matching_commands_sequence_number_check;
+    ALTER TABLE matching_commands
+        ADD CONSTRAINT matching_commands_sequence_number_check CHECK (sequence_number >= 0);
+    ALTER TABLE matching_commands
+        DROP CONSTRAINT IF EXISTS matching_commands_instrument_id_sequence_number_key;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_matching_commands_inst_seq
+        ON matching_commands (instrument_id, sequence_number)
+        WHERE sequence_number > 0;
+
+    CREATE INDEX IF NOT EXISTS ix_matching_commands_ordinal
+        ON matching_commands (instrument_id, log_ordinal ASC);
 
     CREATE INDEX IF NOT EXISTS ix_matching_commands_order
         ON matching_commands (order_id);
@@ -1231,12 +1291,19 @@ data:
         id               TEXT PRIMARY KEY,
         instrument_id    TEXT NOT NULL,
         last_sequence    BIGINT NOT NULL CHECK (last_sequence >= 0),
+        last_log_ordinal BIGINT NOT NULL DEFAULT 0,
         snapshot_payload JSONB NOT NULL,
         created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE order_book_snapshots
+        ADD COLUMN IF NOT EXISTS last_log_ordinal BIGINT NOT NULL DEFAULT 0;
+
     CREATE INDEX IF NOT EXISTS ix_order_book_snapshots_inst_seq
         ON order_book_snapshots (instrument_id, last_sequence DESC);
+
+    CREATE INDEX IF NOT EXISTS ix_order_book_snapshots_inst_ord
+        ON order_book_snapshots (instrument_id, last_log_ordinal DESC, last_sequence DESC);
 
     CREATE TABLE IF NOT EXISTS matching_outbox (
         id              TEXT PRIMARY KEY,
@@ -1246,17 +1313,31 @@ data:
         event_type      TEXT NOT NULL,
         aggregate_id    TEXT NOT NULL,
         payload         JSONB NOT NULL,
-        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
         retry_count     INT NOT NULL DEFAULT 0,
         next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_error      TEXT NOT NULL DEFAULT '',
+        locked_by       TEXT NOT NULL DEFAULT '',
+        locked_until    TIMESTAMPTZ,
         published_at    TIMESTAMPTZ,
         created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE matching_outbox
+        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+    ALTER TABLE matching_outbox
+        DROP CONSTRAINT IF EXISTS matching_outbox_status_check;
+    ALTER TABLE matching_outbox
+        ADD CONSTRAINT matching_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
     CREATE INDEX IF NOT EXISTS ix_matching_outbox_pending
         ON matching_outbox (next_attempt_at ASC)
         WHERE status = 'PENDING';
+
+    CREATE INDEX IF NOT EXISTS ix_matching_outbox_pending_lease
+        ON matching_outbox (partition_key, created_at ASC, id ASC)
+        WHERE status IN ('PENDING', 'FAILED');
   000005_portfolio_settlement_notifications.up.sql: |
     -- Phase 7: Portfolio holdings cost basis/P&L, idempotent trade settlements, snapshots,
     -- transactional outbox, consumer deduplication, notifications, reconciliation, and DLQ audit log.
@@ -1285,13 +1366,18 @@ data:
         realized_pnl_minor    BIGINT NOT NULL DEFAULT 0,
         ledger_settlement_id  TEXT NOT NULL DEFAULT '',
         ledger_transaction_id TEXT NOT NULL DEFAULT '',
-        status                TEXT NOT NULL CHECK (status IN ('PENDING', 'SETTLED', 'FAILED')),
+        status                TEXT NOT NULL CHECK (status IN ('PENDING', 'POSITION_DEBITED', 'SETTLED', 'FAILED')),
         attempts              INT NOT NULL DEFAULT 0,
         last_error            TEXT NOT NULL DEFAULT '',
         created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         settled_at            TIMESTAMPTZ,
         UNIQUE (trade_id, side)
     );
+
+    ALTER TABLE trade_settlements DROP CONSTRAINT IF EXISTS trade_settlements_status_check;
+    ALTER TABLE trade_settlements
+        ADD CONSTRAINT trade_settlements_status_check
+        CHECK (status IN ('PENDING', 'POSITION_DEBITED', 'SETTLED', 'FAILED'));
 
     CREATE INDEX IF NOT EXISTS ix_trade_settlements_user_settled
         ON trade_settlements (user_id, created_at DESC);
@@ -1339,17 +1425,31 @@ data:
         event_type      TEXT NOT NULL,
         aggregate_id    TEXT NOT NULL,
         payload         JSONB NOT NULL,
-        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
         retry_count     INT NOT NULL DEFAULT 0,
         next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_error      TEXT NOT NULL DEFAULT '',
+        locked_by       TEXT NOT NULL DEFAULT '',
+        locked_until    TIMESTAMPTZ,
         published_at    TIMESTAMPTZ,
         created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    ALTER TABLE portfolio_outbox
+        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+    ALTER TABLE portfolio_outbox
+        DROP CONSTRAINT IF EXISTS portfolio_outbox_status_check;
+    ALTER TABLE portfolio_outbox
+        ADD CONSTRAINT portfolio_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
     CREATE INDEX IF NOT EXISTS ix_portfolio_outbox_pending
         ON portfolio_outbox (next_attempt_at ASC)
         WHERE status = 'PENDING';
+
+    CREATE INDEX IF NOT EXISTS ix_portfolio_outbox_pending_lease
+        ON portfolio_outbox (partition_key, created_at ASC, id ASC)
+        WHERE status IN ('PENDING', 'FAILED');
 
     CREATE TABLE IF NOT EXISTS portfolio_reconciliations (
         id                  TEXT PRIMARY KEY,
@@ -1399,113 +1499,6 @@ data:
 
     CREATE INDEX IF NOT EXISTS ix_deadletter_records_status
         ON deadletter_records (status, created_at DESC);
-  000006_matching_ordinal_and_release_tasks.up.sql: |
-    -- Bug fixes: monotonic matching command replay ordinal, durable reservation release tasks,
-    -- and SELL settlement position-debit intermediate state.
-
-    ALTER TABLE matching_commands
-        ADD COLUMN IF NOT EXISTS log_ordinal BIGSERIAL;
-
-    CREATE INDEX IF NOT EXISTS ix_matching_commands_ordinal
-        ON matching_commands (instrument_id, log_ordinal ASC);
-
-    ALTER TABLE trade_settlements
-        DROP CONSTRAINT IF EXISTS trade_settlements_status_check;
-
-    ALTER TABLE trade_settlements
-        ADD CONSTRAINT trade_settlements_status_check
-        CHECK (status IN ('PENDING', 'POSITION_DEBITED', 'SETTLED', 'FAILED'));
-
-    CREATE TABLE IF NOT EXISTS order_release_tasks (
-        order_id             TEXT PRIMARY KEY,
-        user_id              TEXT NOT NULL,
-        account_id           TEXT NOT NULL DEFAULT '',
-        side                 TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
-        currency             TEXT NOT NULL DEFAULT '',
-        reservation_id       TEXT NOT NULL,
-        correlation_id       TEXT NOT NULL DEFAULT '',
-        release_amount_minor BIGINT NOT NULL CHECK (release_amount_minor >= 0),
-        expire               BOOLEAN NOT NULL DEFAULT FALSE,
-        idempotency_key      TEXT NOT NULL,
-        status               TEXT NOT NULL CHECK (status IN ('PENDING', 'DONE')) DEFAULT 'PENDING',
-        attempts             INT NOT NULL DEFAULT 0,
-        last_error           TEXT NOT NULL DEFAULT '',
-        next_attempt_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        completed_at         TIMESTAMPTZ,
-        created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE INDEX IF NOT EXISTS ix_order_release_tasks_pending
-        ON order_release_tasks (next_attempt_at ASC)
-        WHERE status = 'PENDING';
-  000007_snapshot_ordinals_outbox_leases_idempotency.up.sql: |
-    -- Design fixes: allow seq=0 commands cleanly with log_ordinal, snapshot ordinal cutoff,
-    -- outbox lease/DLQ columns, and idempotency attempt tracking.
-
-    ALTER TABLE matching_commands
-        DROP CONSTRAINT IF EXISTS matching_commands_sequence_number_check;
-
-    ALTER TABLE matching_commands
-        ADD CONSTRAINT matching_commands_sequence_number_check CHECK (sequence_number >= 0);
-
-    ALTER TABLE matching_commands
-        DROP CONSTRAINT IF EXISTS matching_commands_instrument_id_sequence_number_key;
-
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_matching_commands_inst_seq
-        ON matching_commands (instrument_id, sequence_number)
-        WHERE sequence_number > 0;
-
-    ALTER TABLE order_book_snapshots
-        ADD COLUMN IF NOT EXISTS last_log_ordinal BIGINT NOT NULL DEFAULT 0;
-
-    CREATE INDEX IF NOT EXISTS ix_order_book_snapshots_inst_ord
-        ON order_book_snapshots (instrument_id, last_log_ordinal DESC, last_sequence DESC);
-
-    ALTER TABLE order_idempotency_keys
-        ADD COLUMN IF NOT EXISTS attempt INT NOT NULL DEFAULT 1;
-
-    ALTER TABLE order_outbox
-        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
-        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
-
-    ALTER TABLE order_outbox
-        DROP CONSTRAINT IF EXISTS order_outbox_status_check;
-
-    ALTER TABLE order_outbox
-        ADD CONSTRAINT order_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
-
-    CREATE INDEX IF NOT EXISTS ix_order_outbox_pending_lease
-        ON order_outbox (partition_key, created_at ASC, id ASC)
-        WHERE status IN ('PENDING', 'FAILED');
-
-    ALTER TABLE matching_outbox
-        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
-        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
-
-    ALTER TABLE matching_outbox
-        DROP CONSTRAINT IF EXISTS matching_outbox_status_check;
-
-    ALTER TABLE matching_outbox
-        ADD CONSTRAINT matching_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
-
-    CREATE INDEX IF NOT EXISTS ix_matching_outbox_pending_lease
-        ON matching_outbox (partition_key, created_at ASC, id ASC)
-        WHERE status IN ('PENDING', 'FAILED');
-
-    ALTER TABLE portfolio_outbox
-        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
-        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
-
-    ALTER TABLE portfolio_outbox
-        DROP CONSTRAINT IF EXISTS portfolio_outbox_status_check;
-
-    ALTER TABLE portfolio_outbox
-        ADD CONSTRAINT portfolio_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
-
-    CREATE INDEX IF NOT EXISTS ix_portfolio_outbox_pending_lease
-        ON portfolio_outbox (partition_key, created_at ASC, id ASC)
-        WHERE status IN ('PENDING', 'FAILED');
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -1554,13 +1547,29 @@ data:
     CREATE INDEX IF NOT EXISTS ix_ledger_accounts_trading_acct
         ON ledger_accounts (trading_account_id, account_type);
 
-    -- System accounts for balanced double-entry accounting
+    -- System accounts for balanced double-entry accounting (including sharded settlement buckets)
     INSERT INTO ledger_accounts (id, trading_account_id, owner_user_id, account_type, currency, normal_balance, balance_minor)
     VALUES
-        ('SYSTEM:INR:CAPITAL',    'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'INR', 'DEBIT',  0),
-        ('SYSTEM:USD:CAPITAL',    'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'USD', 'DEBIT',  0),
-        ('SYSTEM:INR:SETTLEMENT', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0)
+        ('SYSTEM:INR:CAPITAL',      'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'INR', 'DEBIT',  0),
+        ('SYSTEM:USD:CAPITAL',      'SYSTEM', 'SYSTEM', 'SYSTEM_CAPITAL',    'USD', 'DEBIT',  0),
+        ('SYSTEM:INR:SETTLEMENT',   'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT',   'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:0', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:1', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:2', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:3', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:4', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:5', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:6', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:INR:SETTLEMENT:7', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:0', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:1', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:2', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:3', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:4', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:5', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:6', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
+        ('SYSTEM:USD:SETTLEMENT:7', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0)
     ON CONFLICT (id) DO NOTHING;
 
     CREATE TABLE IF NOT EXISTS ledger_transactions (
@@ -1581,6 +1590,9 @@ data:
 
     CREATE INDEX IF NOT EXISTS ix_ledger_transactions_ref
         ON ledger_transactions (reference_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_ledger_transactions_reversed_tx
+        ON ledger_transactions (reversed_transaction_id)
+        WHERE reversed_transaction_id IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS ledger_entries (
         id                TEXT PRIMARY KEY,
@@ -1636,17 +1648,66 @@ data:
 
     CREATE INDEX IF NOT EXISTS ix_fund_reservations_account_status
         ON fund_reservations (trading_account_id, status);
+    CREATE INDEX IF NOT EXISTS ix_fund_reservations_due_expiry
+        ON fund_reservations (expires_at ASC)
+        WHERE status = 'ACTIVE' AND expires_at IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS settlement_records (
         id                    TEXT PRIMARY KEY,
         idempotency_key       TEXT NOT NULL UNIQUE,
-        reservation_id        TEXT NOT NULL REFERENCES fund_reservations(id),
+        reservation_id        TEXT REFERENCES fund_reservations(id),
         ledger_transaction_id TEXT NOT NULL REFERENCES ledger_transactions(id),
         reference_id          TEXT NOT NULL,
         amount_minor          BIGINT NOT NULL CHECK (amount_minor > 0),
         currency              TEXT NOT NULL CHECK (currency IN ('INR', 'USD')),
+        settlement_type       TEXT NOT NULL DEFAULT 'RESERVATION_DEBIT'
+            CHECK (settlement_type IN ('RESERVATION_DEBIT', 'PROCEEDS_CREDIT')),
+        trading_account_id    TEXT NOT NULL DEFAULT '',
         created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE settlement_records
+        ALTER COLUMN reservation_id DROP NOT NULL;
+    ALTER TABLE settlement_records
+        ADD COLUMN IF NOT EXISTS settlement_type TEXT NOT NULL DEFAULT 'RESERVATION_DEBIT'
+            CHECK (settlement_type IN ('RESERVATION_DEBIT', 'PROCEEDS_CREDIT'));
+    ALTER TABLE settlement_records
+        ADD COLUMN IF NOT EXISTS trading_account_id TEXT NOT NULL DEFAULT '';
+
+    CREATE INDEX IF NOT EXISTS ix_settlement_records_reference
+        ON settlement_records (reference_id, settlement_type);
+
+    CREATE TABLE IF NOT EXISTS ledger_outbox (
+        id              TEXT PRIMARY KEY,
+        event_id        TEXT NOT NULL UNIQUE,
+        topic           TEXT NOT NULL,
+        partition_key   TEXT NOT NULL,
+        event_type      TEXT NOT NULL,
+        aggregate_id    TEXT NOT NULL,
+        payload         JSONB NOT NULL,
+        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
+        retry_count     INT NOT NULL DEFAULT 0,
+        next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_error      TEXT NOT NULL DEFAULT '',
+        locked_by       TEXT NOT NULL DEFAULT '',
+        locked_until    TIMESTAMPTZ,
+        published_at    TIMESTAMPTZ,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    ALTER TABLE ledger_outbox
+        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+    ALTER TABLE ledger_outbox DROP CONSTRAINT IF EXISTS ledger_outbox_status_check;
+    ALTER TABLE ledger_outbox
+        ADD CONSTRAINT ledger_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
+    CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending
+        ON ledger_outbox (next_attempt_at ASC)
+        WHERE status = 'PENDING';
+    CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending_lease
+        ON ledger_outbox (partition_key, created_at ASC, id ASC)
+        WHERE status IN ('PENDING', 'FAILED');
 
     CREATE TABLE IF NOT EXISTS ledger_audit (
         id                 TEXT PRIMARY KEY,
@@ -1675,88 +1736,6 @@ data:
         discrepancy_count    BIGINT NOT NULL,
         report               JSONB NOT NULL DEFAULT '{}'::jsonb
     );
-  000003_settlement_proceeds_and_outbox.up.sql: |
-    -- Phase 7: Support SELL cash proceeds credit settlements and transactional outbox on tickr_ledger.
-
-    ALTER TABLE settlement_records
-        ALTER COLUMN reservation_id DROP NOT NULL;
-
-    ALTER TABLE settlement_records
-        ADD COLUMN IF NOT EXISTS settlement_type TEXT NOT NULL DEFAULT 'RESERVATION_DEBIT'
-            CHECK (settlement_type IN ('RESERVATION_DEBIT', 'PROCEEDS_CREDIT'));
-
-    ALTER TABLE settlement_records
-        ADD COLUMN IF NOT EXISTS trading_account_id TEXT NOT NULL DEFAULT '';
-
-    CREATE INDEX IF NOT EXISTS ix_settlement_records_reference
-        ON settlement_records (reference_id, settlement_type);
-
-    CREATE TABLE IF NOT EXISTS ledger_outbox (
-        id              TEXT PRIMARY KEY,
-        event_id        TEXT NOT NULL UNIQUE,
-        topic           TEXT NOT NULL,
-        partition_key   TEXT NOT NULL,
-        event_type      TEXT NOT NULL,
-        aggregate_id    TEXT NOT NULL,
-        payload         JSONB NOT NULL,
-        status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
-        retry_count     INT NOT NULL DEFAULT 0,
-        next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        last_error      TEXT NOT NULL DEFAULT '',
-        published_at    TIMESTAMPTZ,
-        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending
-        ON ledger_outbox (next_attempt_at ASC)
-        WHERE status = 'PENDING';
-  000004_compensation_uniqueness_and_expiry_idx.up.sql: |
-    -- Bug fixes: prevent duplicate compensation transactions per original transaction
-    -- and index active expiring fund reservations for background expiry sweep.
-
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_ledger_transactions_reversed_tx
-        ON ledger_transactions (reversed_transaction_id)
-        WHERE reversed_transaction_id IS NOT NULL;
-
-    CREATE INDEX IF NOT EXISTS ix_fund_reservations_due_expiry
-        ON fund_reservations (expires_at ASC)
-        WHERE status = 'ACTIVE' AND expires_at IS NOT NULL;
-  000005_outbox_leases_and_settlement_buckets.up.sql: |
-    -- Design fixes: ledger outbox lease/DLQ columns and sharded SYSTEM_SETTLEMENT buckets.
-
-    ALTER TABLE ledger_outbox
-        ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
-        ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
-
-    ALTER TABLE ledger_outbox
-        DROP CONSTRAINT IF EXISTS ledger_outbox_status_check;
-
-    ALTER TABLE ledger_outbox
-        ADD CONSTRAINT ledger_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
-
-    CREATE INDEX IF NOT EXISTS ix_ledger_outbox_pending_lease
-        ON ledger_outbox (partition_key, created_at ASC, id ASC)
-        WHERE status IN ('PENDING', 'FAILED');
-
-    INSERT INTO ledger_accounts (id, trading_account_id, owner_user_id, account_type, currency, normal_balance, balance_minor)
-    VALUES
-        ('SYSTEM:INR:SETTLEMENT:0', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:1', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:2', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:3', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:4', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:5', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:6', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:INR:SETTLEMENT:7', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'INR', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:0', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:1', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:2', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:3', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:4', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:5', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:6', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0),
-        ('SYSTEM:USD:SETTLEMENT:7', 'SYSTEM', 'SYSTEM', 'SYSTEM_SETTLEMENT', 'USD', 'CREDIT', 0)
-    ON CONFLICT (id) DO NOTHING;
 ---
 apiVersion: v1
 kind: ConfigMap

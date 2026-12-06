@@ -9,8 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,12 +42,66 @@ func ActorFromContext(ctx context.Context) string {
 	return v
 }
 
-// Middleware protects admin routes, failing closed when no credentials are configured.
+type adminAuthLimiter struct {
+	mu      sync.Mutex
+	max     int
+	window  time.Duration
+	entries map[string]authLimitEntry
+}
+
+type authLimitEntry struct {
+	count   int
+	resetAt time.Time
+}
+
+func newAdminAuthLimiter(max int, window time.Duration) *adminAuthLimiter {
+	return &adminAuthLimiter{max: max, window: window, entries: make(map[string]authLimitEntry)}
+}
+
+func (l *adminAuthLimiter) isBlocked(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[key]
+	if !ok || now.After(e.resetAt) {
+		return false
+	}
+	return e.count >= l.max
+}
+
+func (l *adminAuthLimiter) recordFailure(key string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[key]
+	if !ok || now.After(e.resetAt) {
+		e = authLimitEntry{resetAt: now.Add(l.window)}
+	}
+	e.count++
+	l.entries[key] = e
+}
+
+func clientHostIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+// Middleware protects admin routes, failing closed when no credentials are configured
+// and throttling repeated authentication failures per IP to prevent key brute-forcing.
 func Middleware(cfg Config) func(http.Handler) http.Handler {
+	limiter := newAdminAuthLimiter(10, time.Minute)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if cfg.JWTSecret == "" && cfg.APIKey == "" {
 				writeAuthErr(w, http.StatusServiceUnavailable, "admin authentication not configured")
+				return
+			}
+
+			ip := clientHostIP(r)
+			now := time.Now().UTC()
+			if limiter.isBlocked(ip, now) {
+				writeAuthErr(w, http.StatusTooManyRequests, "too many failed authentication attempts; retry later")
 				return
 			}
 
@@ -55,23 +111,27 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 					next.ServeHTTP(w, r.WithContext(ctx))
 					return
 				}
+				limiter.recordFailure(ip, now)
 				writeAuthErr(w, http.StatusUnauthorized, "invalid admin api key")
 				return
 			}
 
 			authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 			if !strings.HasPrefix(authHeader, "Bearer ") {
+				limiter.recordFailure(ip, now)
 				writeAuthErr(w, http.StatusUnauthorized, "missing bearer token or admin api key")
 				return
 			}
 			if cfg.JWTSecret == "" {
+				limiter.recordFailure(ip, now)
 				writeAuthErr(w, http.StatusUnauthorized, "bearer authentication not enabled")
 				return
 			}
 
 			token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-			claims, err := VerifyHS256JWT(token, cfg.JWTSecret, time.Now().UTC())
+			claims, err := VerifyHS256JWT(token, cfg.JWTSecret, now)
 			if err != nil {
+				limiter.recordFailure(ip, now)
 				writeAuthErr(w, http.StatusUnauthorized, err.Error())
 				return
 			}

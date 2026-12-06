@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { createStore } from "./store";
 
 const KEY = "tickr.session.v1";
+const CHANNEL = "tickr.auth";
 const EMPTY = { accessToken: null, refreshToken: null, expiresAt: null, user: null };
 
 function load() {
@@ -16,18 +17,52 @@ function load() {
 
 export const authStore = createStore(EMPTY);
 let hydrated = false;
+let timer = null;
+let refreshInflight = null;
+let authChannel = null;
+
+function broadcast(type) {
+  try {
+    authChannel?.postMessage({ type });
+  } catch {}
+}
 
 export function hydrateAuth() {
   if (hydrated || typeof window === "undefined") return;
   hydrated = true;
   authStore.set(load());
   scheduleRefresh();
+
+  window.addEventListener("storage", (e) => {
+    if (e.key !== KEY) return;
+    if (!e.newValue) {
+      authStore.set(EMPTY);
+      if (timer) clearTimeout(timer);
+    } else {
+      authStore.set(load());
+      scheduleRefresh();
+    }
+  });
+
+  if (typeof BroadcastChannel === "function") {
+    try {
+      authChannel = new BroadcastChannel(CHANNEL);
+      authChannel.onmessage = () => {
+        const next = load();
+        authStore.set(next);
+        if (next.accessToken) scheduleRefresh();
+        else if (timer) clearTimeout(timer);
+      };
+    } catch {}
+  }
 }
 
 function persist(s) {
   if (typeof window === "undefined") return;
-  if (!s.accessToken) window.localStorage.removeItem(KEY);
-  else window.localStorage.setItem(KEY, JSON.stringify(s));
+  try {
+    if (!s.accessToken) window.localStorage.removeItem(KEY);
+    else window.localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {}
 }
 
 /** Store the response of /auth/login | /auth/register | /auth/refresh. */
@@ -40,41 +75,75 @@ export function setSession(resp) {
   };
   authStore.set(next);
   persist(next);
+  broadcast("set");
   scheduleRefresh();
 }
 
 export function clearSession() {
   authStore.set(EMPTY);
   persist(EMPTY);
+  broadcast("clear");
   if (timer) clearTimeout(timer);
 }
 
-let timer = null;
-let refreshInflight = null;
+const HARD_INVALID_REFRESH_STATUSES = new Set([400, 401, 403]);
 
-/** Single-flight refresh used by both the silent timer and 401 retries. */
-export function refreshSession() {
-  if (refreshInflight) return refreshInflight;
-  const { refreshToken } = authStore.get();
-  if (!refreshToken) return Promise.resolve(false);
-  refreshInflight = fetch("/gw/api/v1/auth/refresh", {
+async function executeRefresh(sentToken) {
+  const res = await fetch("/gw/api/v1/auth/refresh", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  })
-    .then(async (r) => {
-      if (!r.ok) {
-        clearSession();
-        return false;
-      }
-      setSession(await r.json());
+    body: JSON.stringify({ refresh_token: sentToken }),
+  });
+  if (!res.ok) {
+    if (HARD_INVALID_REFRESH_STATUSES.has(res.status)) {
+      clearSession();
+    } else {
+      scheduleRetry(15_000);
+    }
+    return false;
+  }
+  setSession(await res.json());
+  return true;
+}
+
+/** Single-flight cross-tab coordinated refresh used by both the silent timer and 401 retries. */
+export function refreshSession() {
+  if (refreshInflight) return refreshInflight;
+  const initialToken = authStore.get().refreshToken;
+  if (!initialToken) return Promise.resolve(false);
+
+  const run = async () => {
+    // Re-read storage inside the Web Lock: a sibling tab may have already rotated the token while we waited.
+    const latest = load();
+    if (latest.refreshToken && latest.refreshToken !== initialToken && latest.accessToken) {
+      authStore.set(latest);
+      scheduleRefresh();
       return true;
+    }
+    return executeRefresh(latest.refreshToken || initialToken);
+  };
+
+  const p =
+    typeof navigator !== "undefined" && typeof navigator.locks?.request === "function"
+      ? navigator.locks.request("tickr.auth.refresh", run)
+      : run();
+
+  refreshInflight = p
+    .catch(() => {
+      scheduleRetry(15_000);
+      return false;
     })
-    .catch(() => false)
     .finally(() => {
       refreshInflight = null;
     });
   return refreshInflight;
+}
+
+function scheduleRetry(delayMs) {
+  if (typeof window === "undefined") return;
+  if (timer) clearTimeout(timer);
+  if (!authStore.get().refreshToken) return;
+  timer = setTimeout(() => refreshSession(), delayMs);
 }
 
 function scheduleRefresh() {

@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useFetch, useReloadOnEvents } from "@/lib/hooks";
-import { CURRENCY_SYMBOL, formatDecimal } from "@/lib/money";
+import { CURRENCY_SYMBOL, formatDecimal, toBigInt } from "@/lib/money";
 import { Async, ErrorState, DataTable, Pane, Pnl, RequireAuthNotice, Seg, Toast, fmtTime, statusBadge, useToast } from "@/components/ui";
 import EquityCurve from "@/features/portfolio/EquityCurve";
 
@@ -103,11 +103,11 @@ export default function PortfolioPage() {
                   { key: "symbol", label: "Symbol", render: (p) => <span className="font-mono">{p.symbol}</span> },
                   { key: "total_quantity", label: "Qty", align: "r" },
                   { key: "available_quantity", label: "Avail", align: "r" },
-                  { key: "avg_cost", label: "Avg cost", align: "r", render: (p) => formatDecimal(p.avg_cost), sort: (p) => BigInt(p.avg_cost_minor) },
-                  { key: "market_price", label: "Mark", align: "r", render: (p) => formatDecimal(p.market_price), sort: (p) => BigInt(p.market_price_minor) },
-                  { key: "market_value", label: "Value", align: "r", render: (p) => formatDecimal(p.market_value), sort: (p) => BigInt(p.market_value_minor) },
-                  { key: "realized_pnl", label: "Realized", align: "r", render: (p) => <Pnl value={p.realized_pnl} />, sort: (p) => BigInt(p.realized_pnl_minor) },
-                  { key: "unrealized_pnl", label: "Unrealized", align: "r", render: (p) => <Pnl value={p.unrealized_pnl} />, sort: (p) => BigInt(p.unrealized_pnl_minor) },
+                  { key: "avg_cost", label: "Avg cost", align: "r", render: (p) => formatDecimal(p.avg_cost), sort: (p) => toBigInt(p.avg_cost_minor) },
+                  { key: "market_price", label: "Mark", align: "r", render: (p) => formatDecimal(p.market_price), sort: (p) => toBigInt(p.market_price_minor) },
+                  { key: "market_value", label: "Value", align: "r", render: (p) => formatDecimal(p.market_value), sort: (p) => toBigInt(p.market_value_minor) },
+                  { key: "realized_pnl", label: "Realized", align: "r", render: (p) => <Pnl value={p.realized_pnl} />, sort: (p) => toBigInt(p.realized_pnl_minor) },
+                  { key: "unrealized_pnl", label: "Unrealized", align: "r", render: (p) => <Pnl value={p.unrealized_pnl} />, sort: (p) => toBigInt(p.unrealized_pnl_minor) },
                 ]}
               />
             )}
@@ -125,9 +125,9 @@ export default function PortfolioPage() {
                   { key: "symbol", label: "Symbol", render: (t) => <span className="font-mono">{t.symbol}</span> },
                   { key: "side", label: "Side", render: (t) => <span className={t.side === "BUY" ? "up" : "down"}>{t.side}</span> },
                   { key: "quantity", label: "Qty", align: "r" },
-                  { key: "price", label: "Price", align: "r", render: (t) => formatDecimal(t.price), sort: (t) => BigInt(t.price_minor) },
-                  { key: "notional", label: "Notional", align: "r", render: (t) => formatDecimal(t.notional), sort: (t) => BigInt(t.notional_minor) },
-                  { key: "realized_pnl", label: "Realized", align: "r", render: (t) => <Pnl value={t.realized_pnl} />, sort: (t) => BigInt(t.realized_pnl_minor) },
+                  { key: "price", label: "Price", align: "r", render: (t) => formatDecimal(t.price), sort: (t) => toBigInt(t.price_minor) },
+                  { key: "notional", label: "Notional", align: "r", render: (t) => formatDecimal(t.notional), sort: (t) => toBigInt(t.notional_minor) },
+                  { key: "realized_pnl", label: "Realized", align: "r", render: (t) => <Pnl value={t.realized_pnl} />, sort: (t) => toBigInt(t.realized_pnl_minor) },
                   { key: "settlement_status", label: "Settle", render: (t) => statusBadge(t.settlement_status) },
                 ]}
               />

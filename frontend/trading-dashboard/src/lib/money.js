@@ -97,6 +97,16 @@ export function pctChange(fromMinor, toMinor) {
 
 export const CURRENCY_SYMBOL = { INR: "₹", USD: "$" };
 
+/** Safe BigInt conversion for sort callbacks when minor-unit fields are missing/null. */
+export function toBigInt(v) {
+  if (v === null || v === undefined || v === "") return 0n;
+  try {
+    return BigInt(v);
+  } catch {
+    return 0n;
+  }
+}
+
 /** Integer minor units -> plain decimal string ("294500" -> "2945.00"), exact, no float. */
 export function minorToDecimal(minor, scale = SCALE) {
   const f = formatMinor(minor, scale);

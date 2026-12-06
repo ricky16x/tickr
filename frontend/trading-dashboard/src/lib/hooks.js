@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { quotes, books, tape, liveCandles, subscribeMarket, privateEvents, startPrivateFeeds } from "./ws";
+import { quotes, books, tape, liveCandles, subscribeMarket, privateEvents, startPrivateFeeds, stopPrivateFeeds, resetPrivateEvents } from "./ws";
 import { useAuth } from "./auth";
 
 /**
@@ -90,12 +90,18 @@ export function usePrivateEvents() {
   return useSyncExternalStore(privateEvents.subscribe, privateEvents.get, privateEvents.get);
 }
 
-/** Start the authenticated order/portfolio sockets while signed in. */
+/** Start authenticated order/portfolio sockets while signed in; stop and clear on sign-out. */
 export function usePrivateFeeds() {
-  const { accessToken } = useAuth();
+  const { accessToken, user } = useAuth();
+  const uid = user?.id ?? null;
   useEffect(() => {
-    if (accessToken) startPrivateFeeds();
-  }, [accessToken]);
+    if (accessToken) {
+      startPrivateFeeds();
+    } else {
+      stopPrivateFeeds();
+      resetPrivateEvents();
+    }
+  }, [accessToken, uid]);
 }
 
 /**
@@ -105,15 +111,31 @@ export function usePrivateFeeds() {
 export function useReloadOnEvents(family, reload) {
   const ev = usePrivateEvents();
   const n = ev[family];
-  const last = useRef(n);
-  const t = useRef(null);
+  const lastCount = useRef(n);
+  const lastRunAt = useRef(0);
+  const timer = useRef(null);
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
   useEffect(() => {
-    if (n === last.current) return;
-    last.current = n;
-    clearTimeout(t.current);
-    t.current = setTimeout(reload, 250);
-    return () => clearTimeout(t.current);
-  }, [n, reload]);
+    if (n === lastCount.current) return;
+    lastCount.current = n;
+    const elapsed = Date.now() - lastRunAt.current;
+    if (elapsed >= 250) {
+      clearTimeout(timer.current);
+      timer.current = null;
+      lastRunAt.current = Date.now();
+      reloadRef.current();
+    } else if (!timer.current) {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        lastRunAt.current = Date.now();
+        reloadRef.current();
+      }, 250 - elapsed);
+    }
+  }, [n]);
+
+  useEffect(() => () => clearTimeout(timer.current), []);
 }
 
 export function useNow(ms = 1000) {
@@ -145,18 +167,32 @@ export function useHotkey(key, handler, { allowInInput = false } = {}) {
 const LS = "tickr.watchlists.v1";
 export function useLocalJSON(key, initial) {
   const [v, setV] = useState(initial);
-  const loaded = useRef(false);
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(key);
-      if (raw) setV(JSON.parse(raw));
-    } catch {}
-    loaded.current = true;
+      setV(raw ? JSON.parse(raw) : initialRef.current);
+    } catch {
+      setV(initialRef.current);
+    }
   }, [key]);
-  useEffect(() => {
-    if (loaded.current) window.localStorage.setItem(key, JSON.stringify(v));
-  }, [key, v]);
-  return [v, setV];
+
+  const setAndPersist = useCallback(
+    (updater) => {
+      setV((prev) => {
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        try {
+          window.localStorage.setItem(key, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+    },
+    [key],
+  );
+
+  return [v, setAndPersist];
 }
 export { LS as WATCHLIST_KEY };
 

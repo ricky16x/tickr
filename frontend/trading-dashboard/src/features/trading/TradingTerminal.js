@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useFetch, useMarketSubscription, usePrivateEvents, useQuote, useReloadOnEvents, useTape } from "@/lib/hooks";
 import { useInstruments } from "@/lib/instruments";
-import { formatDecimal, minorToDecimal } from "@/lib/money";
+import { formatDecimal, minorToDecimal, toBigInt } from "@/lib/money";
 import { DataTable, Pane, Pnl, PriceCell, RequireAuthNotice, Seg, Toast, fmtTime, useToast } from "@/components/ui";
 import OrdersTable, { TERMINAL } from "@/features/orders/OrdersTable";
 import CandleChart from "./CandleChart";
@@ -70,7 +70,7 @@ function Positions() {
         { key: "total_quantity", label: "Qty", align: "r" },
         { key: "avg_cost", label: "Avg cost", align: "r", render: (p) => formatDecimal(p.avg_cost) },
         { key: "market_price", label: "Mark", align: "r", render: (p) => formatDecimal(p.market_price) },
-        { key: "unrealized_pnl", label: "Unreal. P&L", align: "r", render: (p) => <Pnl value={p.unrealized_pnl} />, sort: (p) => BigInt(p.unrealized_pnl_minor) },
+        { key: "unrealized_pnl", label: "Unreal. P&L", align: "r", render: (p) => <Pnl value={p.unrealized_pnl} />, sort: (p) => toBigInt(p.unrealized_pnl_minor) },
       ]}
     />
   );
@@ -78,24 +78,37 @@ function Positions() {
 
 function OpenOrdersPane({ toast, symbol, reloadKey, highlightId }) {
   const { accessToken } = useAuth();
-  const q = useFetch((s) => api.orders({ limit: 100 }, s), [accessToken, reloadKey], { enabled: !!accessToken });
-  useReloadOnEvents("orders", q.reload);
   const [tab, setTab] = useState("open");
   const [thisSymbol, setThisSymbol] = useState(true);
   const [confirmAll, setConfirmAll] = useState(false);
   const [busy, setBusy] = useState(false);
-  const all = (q.data?.orders ?? []).filter((o) => !thisSymbol || o.symbol === symbol);
-  const open = all.filter((o) => !TERMINAL.has(o.status));
-  const rows = tab === "open" ? open : all.filter((o) => TERMINAL.has(o.status));
+
+  // Query active/open orders separately with server-side status filter + pagination
+  // so older GTC open orders beyond the latest 100 history rows never disappear.
+  const symFilter = thisSymbol ? symbol : undefined;
+  const openQ = useFetch((s) => api.allOrders({ status: "ACTIVE", symbol: symFilter }, s), [accessToken, reloadKey, symFilter], { enabled: !!accessToken });
+  const histQ = useFetch((s) => api.orders({ limit: 100, symbol: symFilter }, s), [accessToken, reloadKey, symFilter], { enabled: !!accessToken && tab === "history" });
+  const openReload = openQ.reload;
+  const histReload = histQ.reload;
+  const reloadAll = useCallback(() => {
+    openReload();
+    if (tab === "history") histReload();
+  }, [openReload, histReload, tab]);
+  useReloadOnEvents("orders", reloadAll);
+
+  const open = (openQ.data?.orders ?? []).filter((o) => !TERMINAL.has(o.status));
+  const rows = tab === "open" ? open : (histQ.data?.orders ?? []).filter((o) => TERMINAL.has(o.status));
+  const activeLoading = tab === "open" ? openQ.loading : histQ.loading;
 
   async function cancelAll() {
     setBusy(true);
     setConfirmAll(false);
-    const results = await Promise.allSettled(open.filter((o) => o.status !== "PENDING_CANCEL").map((o) => api.cancelOrder(o.order_id)));
+    const results = await Promise.allSettled(open.map((o) => api.cancelOrder(o.order_id)));
     const failed = results.filter((r) => r.status === "rejected").length;
     toast(failed ? `${failed} of ${results.length} cancels failed` : `Cancel requested for ${results.length} orders`, failed ? "error" : "ok");
     setBusy(false);
-    q.reload();
+    openQ.reload();
+    if (tab === "history") histQ.reload();
   }
 
   return (
@@ -123,7 +136,7 @@ function OpenOrdersPane({ toast, symbol, reloadKey, highlightId }) {
       {!accessToken ? (
         <RequireAuthNotice what="orders" />
       ) : (
-        <OrdersTable compact orders={rows} highlightId={highlightId} onChanged={(m) => (toast(m), q.reload())} onError={(m) => toast(m, "error")} empty={q.loading ? "Loading…" : tab === "open" ? "No open orders" : "No order history"} />
+        <OrdersTable compact orders={rows} highlightId={highlightId} onChanged={(m) => (toast(m), reloadAll())} onError={(m) => toast(m, "error")} empty={activeLoading ? "Loading…" : tab === "open" ? "No open orders" : "No order history"} />
       )}
     </Pane>
   );

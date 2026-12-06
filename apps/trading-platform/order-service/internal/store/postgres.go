@@ -387,7 +387,7 @@ func (s *PostgresOrderStore) GetOrder(ctx context.Context, userID, orderID strin
 		return domain.Order{}, nil, err
 	}
 	if userID != "" && ord.UserID != userID {
-		return domain.Order{}, nil, apperrors.New(apperrors.CodeForbidden, "cannot access another user's order")
+		return domain.Order{}, nil, apperrors.New(apperrors.CodeNotFound, "order not found")
 	}
 
 	rows, err := s.pool.Query(ctx, `
@@ -413,6 +413,34 @@ func (s *PostgresOrderStore) GetOrder(ctx context.Context, userID, orderID strin
 	return ord, evs, rows.Err()
 }
 
+func parseOrderStatusFilter(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	upper := strings.ToUpper(trimmed)
+	if upper == "ACTIVE" {
+		return []string{
+			domain.StatusPendingValidation,
+			domain.StatusAccepted,
+			domain.StatusOpen,
+			domain.StatusPartiallyFilled,
+			domain.StatusPendingCancel,
+		}
+	}
+	parts := strings.Split(upper, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ListOrders returns paginated user-scoped orders filtered by optional fields.
 func (s *PostgresOrderStore) ListOrders(ctx context.Context, f ListOrdersFilter) ([]domain.Order, int, error) {
 	limit := f.Limit
@@ -420,6 +448,7 @@ func (s *PostgresOrderStore) ListOrders(ctx context.Context, f ListOrdersFilter)
 		limit = 50
 	}
 	offset := max(f.Offset, 0)
+	statuses := parseOrderStatusFilter(f.Status)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+orderSelectCols+`
@@ -428,11 +457,11 @@ func (s *PostgresOrderStore) ListOrders(ctx context.Context, f ListOrdersFilter)
 		  AND ($2 = '' OR account_id = $2)
 		  AND ($3 = '' OR exchange_id = $3)
 		  AND ($4 = '' OR symbol = $4)
-		  AND ($5 = '' OR status = $5)
+		  AND ($5::text[] IS NULL OR status = ANY($5::text[]))
 		ORDER BY created_at DESC
 		LIMIT $6 OFFSET $7`,
 		f.UserID, strings.TrimSpace(f.AccountID), strings.ToUpper(strings.TrimSpace(f.ExchangeID)),
-		strings.ToUpper(strings.TrimSpace(f.Symbol)), strings.ToUpper(strings.TrimSpace(f.Status)), limit, offset,
+		strings.ToUpper(strings.TrimSpace(f.Symbol)), statuses, limit, offset,
 	)
 	if err != nil {
 		return nil, 0, err
@@ -459,9 +488,9 @@ func (s *PostgresOrderStore) ListOrders(ctx context.Context, f ListOrdersFilter)
 		  AND ($2 = '' OR account_id = $2)
 		  AND ($3 = '' OR exchange_id = $3)
 		  AND ($4 = '' OR symbol = $4)
-		  AND ($5 = '' OR status = $5)`,
+		  AND ($5::text[] IS NULL OR status = ANY($5::text[]))`,
 		f.UserID, strings.TrimSpace(f.AccountID), strings.ToUpper(strings.TrimSpace(f.ExchangeID)),
-		strings.ToUpper(strings.TrimSpace(f.Symbol)), strings.ToUpper(strings.TrimSpace(f.Status)),
+		strings.ToUpper(strings.TrimSpace(f.Symbol)), statuses,
 	).Scan(&total)
 	return items, total, err
 }

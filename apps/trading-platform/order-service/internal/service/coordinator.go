@@ -83,6 +83,15 @@ func (c *Coordinator) WithSecurities(sec SecuritiesClient) *Coordinator {
 	return c
 }
 
+func detachContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+}
+
+func isAppCode(err error, target apperrors.Code) bool {
+	var appErr *apperrors.AppError
+	return errors.As(err, &appErr) && appErr.Code == target
+}
+
 // SubmitOrder validates parameters, enforces idempotency, runs pre-trade risk, reserves funds/shares,
 // persists accepted order + outbox, dispatches to matching-engine, and reconciles initial execution state.
 func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (domain.Order, int, []byte, error) {
@@ -112,13 +121,16 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 
 	failAndReturn := func(err error) (domain.Order, int, []byte, error) {
 		code := apperrors.HTTPStatusFromError(err)
-		c.store.FailIdempotency(ctx, in.UserID, in.IdempotencyKey, code, map[string]any{"error": err.Error()})
+		failCtx, cancel := detachContext(ctx, 5*time.Second)
+		defer cancel()
+		c.store.FailIdempotency(failCtx, in.UserID, in.IdempotencyKey, code, map[string]any{"error": err.Error()})
 		return domain.Order{}, code, nil, err
 	}
 
 	assess, err := c.risk.CheckOrder(ctx, in)
 	if err != nil {
-		if alertErr := c.store.EnqueueOutboxEvent(ctx, "trading.risk.alerts", in.UserID, "risk.order.rejected", in.UserID, in.CorrelationID, in.IdempotencyKey, map[string]any{
+		alertCtx, cancel := detachContext(ctx, 5*time.Second)
+		alertErr := c.store.EnqueueOutboxEvent(alertCtx, "trading.risk.alerts", in.UserID, "risk.order.rejected", in.UserID, in.CorrelationID, in.IdempotencyKey, map[string]any{
 			"user_id":     in.UserID,
 			"exchange_id": in.ExchangeID,
 			"symbol":      in.Symbol,
@@ -127,7 +139,9 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 			"quantity":    in.Quantity,
 			"reason":      err.Error(),
 			"severity":    "WARNING",
-		}); alertErr != nil && c.log != nil {
+		})
+		cancel()
+		if alertErr != nil && c.log != nil {
 			c.log.Warn("failed persisting risk alert outbox event", "user_id", in.UserID, "error", alertErr)
 		}
 		return failAndReturn(err)
@@ -223,9 +237,34 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 			UpdatedAt:           now,
 		}
 
-		if err := c.store.CreateAcceptedOrderWithOutbox(ctx, ord); err != nil {
-			c.releaseFullReservation(context.Background(), ord, false)
-			return failAndReturn(err)
+		createCtx, createCancel := detachContext(ctx, 5*time.Second)
+		createErr := c.store.CreateAcceptedOrderWithOutbox(createCtx, ord)
+		createCancel()
+		if createErr != nil {
+			if isAppCode(createErr, apperrors.CodeAlreadyExists) {
+				// Reclaimed idempotency key raced with an in-flight first request that already
+				// persisted the order; reload it without releasing the live order's reservation.
+				reloadCtx, reloadCancel := detachContext(ctx, 5*time.Second)
+				existingOrd, _, gErr := c.store.GetOrder(reloadCtx, in.UserID, orderID)
+				reloadCancel()
+				if gErr == nil {
+					if existingOrd.Status != domain.StatusAccepted {
+						if existingOrd.Status != domain.StatusRejected {
+							completeCtx, completeCancel := detachContext(ctx, 5*time.Second)
+							_ = c.store.CompleteIdempotency(completeCtx, in.UserID, in.IdempotencyKey, existingOrd.ID, http.StatusCreated, existingOrd)
+							completeCancel()
+							return existingOrd, http.StatusCreated, nil, nil
+						}
+						return domain.Order{}, http.StatusConflict, nil, apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected")
+					}
+					ord = existingOrd
+				} else {
+					return failAndReturn(gErr)
+				}
+			} else {
+				c.releaseFullReservation(context.Background(), ord, false)
+				return failAndReturn(createErr)
+			}
 		}
 	}
 
@@ -303,8 +342,9 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 					notionalDelta += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
 				}
 			}
+			persistCtx, persistCancel := detachContext(ctx, 5*time.Second)
 			updOrd, uErr := c.store.ApplyMatchingOutcome(
-				ctx,
+				persistCtx,
 				orderID,
 				mResp.GetOrderStatus(),
 				mResp.GetFilledQuantity(),
@@ -314,6 +354,7 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 				mResp.GetRejectionReason(),
 				"matching-engine",
 			)
+			persistCancel()
 			if uErr != nil {
 				c.log.Error("failed persisting synchronous matching outcome", "order_id", orderID, "error", uErr)
 			} else {
@@ -327,7 +368,9 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 		}
 	}
 
-	_ = c.store.CompleteIdempotency(ctx, in.UserID, in.IdempotencyKey, ord.ID, http.StatusCreated, ord)
+	completeCtx, completeCancel := detachContext(ctx, 5*time.Second)
+	_ = c.store.CompleteIdempotency(completeCtx, in.UserID, in.IdempotencyKey, ord.ID, http.StatusCreated, ord)
+	completeCancel()
 	return ord, http.StatusCreated, nil, nil
 }
 
@@ -343,9 +386,24 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 	}
 
 	// Mark PENDING_CANCEL first when resting cleanly so concurrent readers see transition intent.
+	priorStatus := ord.Status
 	if ord.Status == domain.StatusOpen || ord.Status == domain.StatusPartiallyFilled {
-		if pend, pErr := c.store.ApplyMatchingOutcome(ctx, orderID, domain.StatusPendingCancel, ord.FilledQuantity, ord.RemainingQuantity, ord.AvgFillPriceMinor, 0, "cancel requested", "order-service"); pErr == nil {
+		pendCtx, pendCancel := detachContext(ctx, 5*time.Second)
+		if pend, pErr := c.store.ApplyMatchingOutcome(pendCtx, orderID, domain.StatusPendingCancel, ord.FilledQuantity, ord.RemainingQuantity, ord.AvgFillPriceMinor, 0, "cancel requested", "order-service"); pErr == nil {
 			ord = pend
+		}
+		pendCancel()
+	}
+
+	revertPendingCancel := func(cur domain.Order) {
+		if cur.Status != domain.StatusPendingCancel ||
+			(priorStatus != domain.StatusOpen && priorStatus != domain.StatusPartiallyFilled) {
+			return
+		}
+		revCtx, revCancel := detachContext(ctx, 5*time.Second)
+		defer revCancel()
+		if _, rErr := c.store.ApplyMatchingOutcome(revCtx, orderID, priorStatus, cur.FilledQuantity, cur.RemainingQuantity, cur.AvgFillPriceMinor, 0, "cancel request failed; reverted to prior status", "order-service"); rErr != nil && c.log != nil {
+			c.log.Warn("failed reverting PENDING_CANCEL status", "order_id", orderID, "prior_status", priorStatus, "error", rErr)
 		}
 	}
 
@@ -362,18 +420,23 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 			CorrelationId: correlationID,
 		})
 		if mErr != nil {
+			revertPendingCancel(ord)
 			return domain.Order{}, mapGRPCError(mErr, "matching engine cancel failed")
 		}
 		if !mResp.GetAccepted() {
 			// Refresh authoritative order row in case it already FILLED right before cancel arrived!
-			latest, _, _ := c.store.GetOrder(ctx, userID, orderID)
+			latestCtx, latestCancel := detachContext(ctx, 5*time.Second)
+			latest, _, _ := c.store.GetOrder(latestCtx, userID, orderID)
+			latestCancel()
 			if domain.IsTerminal(latest.Status) {
 				return domain.Order{}, apperrors.New(apperrors.CodeConflict, fmt.Sprintf("order %s already %s", orderID, latest.Status))
 			}
+			revertPendingCancel(ord)
 			return domain.Order{}, apperrors.New(apperrors.CodeConflict, mResp.GetRejectionReason())
 		}
+		applyCtx, applyCancel := detachContext(ctx, 5*time.Second)
 		ord, err = c.store.ApplyMatchingOutcome(
-			ctx,
+			applyCtx,
 			orderID,
 			mResp.GetOrderStatus(),
 			mResp.GetFilledQuantity(),
@@ -383,17 +446,21 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 			"cancelled by user",
 			"matching-engine",
 		)
+		applyCancel()
 		if err != nil {
 			return domain.Order{}, err
 		}
 	} else {
-		ord, err = c.store.ApplyMatchingOutcome(ctx, orderID, domain.StatusCancelled, ord.FilledQuantity, ord.RemainingQuantity, ord.AvgFillPriceMinor, 0, "cancelled by user", "order-service")
+		applyCtx, applyCancel := detachContext(ctx, 5*time.Second)
+		ord, err = c.store.ApplyMatchingOutcome(applyCtx, orderID, domain.StatusCancelled, ord.FilledQuantity, ord.RemainingQuantity, ord.AvgFillPriceMinor, 0, "cancelled by user", "order-service")
+		applyCancel()
 		if err != nil {
+			revertPendingCancel(ord)
 			return domain.Order{}, err
 		}
 	}
 
-	c.releaseUnusedAfterTerminal(ctx, ord, false)
+	c.releaseUnusedAfterTerminal(context.Background(), ord, false)
 	return ord, nil
 }
 
@@ -465,6 +532,10 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		"matching-engine-event",
 	)
 	if err != nil {
+		if isAppCode(err, apperrors.CodeConflict) {
+			c.log.Warn("dropping out-of-order matching kafka transition", "order_id", upd.OrderID, "status", upd.Status, "error", err)
+			return nil
+		}
 		c.log.Warn("failed applying matching kafka event", "order_id", upd.OrderID, "status", upd.Status, "error", err)
 		return err
 	}

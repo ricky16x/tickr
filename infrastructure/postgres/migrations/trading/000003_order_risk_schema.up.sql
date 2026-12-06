@@ -80,12 +80,16 @@ CREATE TABLE IF NOT EXISTS order_idempotency_keys (
     request_hash     TEXT NOT NULL,
     order_id         TEXT REFERENCES orders(id) ON DELETE SET NULL,
     processing_state TEXT NOT NULL CHECK (processing_state IN ('IN_PROGRESS', 'COMPLETED', 'FAILED')),
+    attempt          INT NOT NULL DEFAULT 1,
     response_status  INT NOT NULL DEFAULT 0,
     response_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (user_id, idempotency_key)
 );
+
+ALTER TABLE order_idempotency_keys
+    ADD COLUMN IF NOT EXISTS attempt INT NOT NULL DEFAULT 1;
 
 CREATE INDEX IF NOT EXISTS ix_order_idempotency_created
     ON order_idempotency_keys (created_at DESC);
@@ -128,6 +132,30 @@ CREATE TABLE IF NOT EXISTS security_reservations (
 CREATE INDEX IF NOT EXISTS ix_security_reservations_account_inst
     ON security_reservations (account_id, instrument_id, status);
 
+CREATE TABLE IF NOT EXISTS order_release_tasks (
+    order_id             TEXT PRIMARY KEY,
+    user_id              TEXT NOT NULL,
+    account_id           TEXT NOT NULL DEFAULT '',
+    side                 TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+    currency             TEXT NOT NULL DEFAULT '',
+    reservation_id       TEXT NOT NULL,
+    correlation_id       TEXT NOT NULL DEFAULT '',
+    release_amount_minor BIGINT NOT NULL CHECK (release_amount_minor >= 0),
+    expire               BOOLEAN NOT NULL DEFAULT FALSE,
+    idempotency_key      TEXT NOT NULL,
+    status               TEXT NOT NULL CHECK (status IN ('PENDING', 'DONE')) DEFAULT 'PENDING',
+    attempts             INT NOT NULL DEFAULT 0,
+    last_error           TEXT NOT NULL DEFAULT '',
+    next_attempt_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at         TIMESTAMPTZ,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_order_release_tasks_pending
+    ON order_release_tasks (next_attempt_at ASC)
+    WHERE status = 'PENDING';
+
 CREATE TABLE IF NOT EXISTS order_outbox (
     id              TEXT PRIMARY KEY,
     event_id        TEXT NOT NULL UNIQUE,
@@ -136,14 +164,27 @@ CREATE TABLE IF NOT EXISTS order_outbox (
     event_type      TEXT NOT NULL,
     aggregate_id    TEXT NOT NULL,
     payload         JSONB NOT NULL,
-    status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED')),
+    status          TEXT NOT NULL CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER')),
     retry_count     INT NOT NULL DEFAULT 0,
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_error      TEXT NOT NULL DEFAULT '',
+    locked_by       TEXT NOT NULL DEFAULT '',
+    locked_until    TIMESTAMPTZ,
     published_at    TIMESTAMPTZ,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE order_outbox
+    ADD COLUMN IF NOT EXISTS locked_by TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
+ALTER TABLE order_outbox DROP CONSTRAINT IF EXISTS order_outbox_status_check;
+ALTER TABLE order_outbox
+    ADD CONSTRAINT order_outbox_status_check CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED', 'DEAD_LETTER'));
+
 CREATE INDEX IF NOT EXISTS ix_order_outbox_pending
     ON order_outbox (next_attempt_at ASC)
     WHERE status = 'PENDING';
+
+CREATE INDEX IF NOT EXISTS ix_order_outbox_pending_lease
+    ON order_outbox (partition_key, created_at ASC, id ASC)
+    WHERE status IN ('PENDING', 'FAILED');

@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useAllQuotes, useFetch, useMarketSubscription, usePrivateEvents, useReloadOnEvents } from "@/lib/hooks";
 import { useInstruments } from "@/lib/instruments";
-import { CURRENCY_SYMBOL, formatDecimal, minorToDecimal } from "@/lib/money";
+import { CURRENCY_SYMBOL, formatDecimal, minorToDecimal, toBigInt } from "@/lib/money";
 import { seedQuotes } from "@/lib/ws";
 import { Async, ErrorState, DataTable, Empty, Pane, Pnl, RequireAuthNotice, Seg, fmtTime, statusBadge } from "@/components/ui";
 import EquityCurve from "@/features/portfolio/EquityCurve";
@@ -64,12 +64,12 @@ export default function OverviewPage() {
                   rowKey={(a) => a.account_id}
                   columns={[
                     { key: "currency", label: "Ccy" },
-                    { key: "total_equity", label: "Net equity", align: "r", render: (a) => `${CURRENCY_SYMBOL[a.currency] ?? ""}${formatDecimal(a.total_equity)}`, sort: (a) => BigInt(a.total_equity_minor) },
-                    { key: "cash_available", label: "Cash avail.", align: "r", render: (a) => formatDecimal(a.cash_available), sort: (a) => BigInt(a.cash_available_minor) },
-                    { key: "cash_reserved", label: "Reserved", align: "r", render: (a) => formatDecimal(a.cash_reserved), sort: (a) => BigInt(a.cash_reserved_minor) },
-                    { key: "holdings_market_value", label: "Holdings", align: "r", render: (a) => formatDecimal(a.holdings_market_value), sort: (a) => BigInt(a.holdings_market_minor) },
-                    { key: "realized_pnl", label: "Realized", align: "r", render: (a) => <Pnl value={a.realized_pnl} />, sort: (a) => BigInt(a.realized_pnl_minor) },
-                    { key: "unrealized_pnl", label: "Unrealized", align: "r", render: (a) => <Pnl value={a.unrealized_pnl} />, sort: (a) => BigInt(a.unrealized_pnl_minor) },
+                    { key: "total_equity", label: "Net equity", align: "r", render: (a) => `${CURRENCY_SYMBOL[a.currency] ?? ""}${formatDecimal(a.total_equity)}`, sort: (a) => toBigInt(a.total_equity_minor) },
+                    { key: "cash_available", label: "Cash avail.", align: "r", render: (a) => formatDecimal(a.cash_available), sort: (a) => toBigInt(a.cash_available_minor) },
+                    { key: "cash_reserved", label: "Reserved", align: "r", render: (a) => formatDecimal(a.cash_reserved), sort: (a) => toBigInt(a.cash_reserved_minor) },
+                    { key: "holdings_market_value", label: "Holdings", align: "r", render: (a) => formatDecimal(a.holdings_market_value), sort: (a) => toBigInt(a.holdings_market_minor) },
+                    { key: "realized_pnl", label: "Realized", align: "r", render: (a) => <Pnl value={a.realized_pnl} />, sort: (a) => toBigInt(a.realized_pnl_minor) },
+                    { key: "unrealized_pnl", label: "Unrealized", align: "r", render: (a) => <Pnl value={a.unrealized_pnl} />, sort: (a) => toBigInt(a.unrealized_pnl_minor) },
                     { key: "open_positions_count", label: "Pos", align: "r" },
                   ]}
                 />

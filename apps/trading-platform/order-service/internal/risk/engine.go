@@ -5,6 +5,7 @@ package risk
 import (
 	"context"
 	"fmt"
+	"math/bits"
 	"strings"
 
 	"tickr/apps/trading-platform/order-service/internal/domain"
@@ -177,7 +178,9 @@ func (e *Engine) CheckOrder(ctx context.Context, raw domain.SubmitInput) (Assess
 		if diff < 0 {
 			diff = -diff
 		}
-		if diff*10000 > refPx*e.policy.MaxLimitDeviationBPS {
+		hiL, loL := bits.Mul64(uint64(diff), 10000)
+		hiR, loR := bits.Mul64(uint64(refPx), uint64(e.policy.MaxLimitDeviationBPS))
+		if hiL > hiR || (hiL == hiR && loL > loR) {
 			return Assessment{}, apperrors.New(apperrors.CodeInvalidArgument, "limit_price exceeds maximum allowed deviation from market reference price")
 		}
 	}
@@ -225,7 +228,11 @@ func (e *Engine) CheckOrder(ctx context.Context, raw domain.SubmitInput) (Assess
 		}
 		if estUnit > 0 {
 			if m, err := money.New(estUnit, cur); err == nil {
-				if estNotional, mulErr := m.MulQuantity(in.Quantity); mulErr == nil && estNotional.MinorUnits > e.policy.MaxOrderNotionalMinor {
+				estNotional, mulErr := m.MulQuantity(in.Quantity)
+				if mulErr != nil {
+					return Assessment{}, apperrors.New(apperrors.CodeInvalidArgument, "sell notional overflows 64-bit bounds")
+				}
+				if estNotional.MinorUnits > e.policy.MaxOrderNotionalMinor {
 					return Assessment{}, apperrors.New(apperrors.CodeInvalidArgument, "sell notional exceeds risk policy limit")
 				}
 			}

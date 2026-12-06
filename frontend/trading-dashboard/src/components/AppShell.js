@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { authStore, clearSession, hydrateAuth, useAuth } from "@/lib/auth";
 import { api } from "@/lib/api";
 import { useFetch, useHotkey, usePrivateFeeds, useSocketStats } from "@/lib/hooks";
-import { marketSocket, ordersSocket, portfolioSocket, subscribeMarket } from "@/lib/ws";
+import { marketSocket, ordersSocket, portfolioSocket, resetPrivateEvents, stopPrivateFeeds, subscribeMarket } from "@/lib/ws";
 import { useInstruments } from "@/lib/instruments";
 
 const NAV = [
@@ -151,8 +151,8 @@ export default function AppShell({ children }) {
       if (rt) await api.logout(rt);
     } catch {}
     clearSession();
-    ordersSocket.stop();
-    portfolioSocket.stop();
+    stopPrivateFeeds();
+    resetPrivateEvents();
     router.push("/login");
   }
 
