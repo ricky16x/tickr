@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+// resetRegression is how far the simulation clock must jump back before an update is treated as an
+// administrative reset rather than a late delivery.
+const resetRegression = time.Minute
+
+func clockWasReset(cur, next time.Time) bool {
+	return !next.IsZero() && next.Before(cur.Add(-resetRegression))
+}
+
 // QuoteUpdate represents an incoming quote/tick event normalized for aggregation.
 type QuoteUpdate struct {
 	EventID        string    `json:"event_id"`
@@ -101,9 +109,12 @@ func (q *QuoteAggregator) Apply(u QuoteUpdate) (AggregatedQuote, bool) {
 
 	cur, exists := q.quotes[u.InstrumentID]
 	if exists && u.TickSequence > 0 && cur.TickSequence > 0 {
-		// Reject duplicate or out-of-order sequences unless simulation clearly restarted at seq 1.
+		// Reject duplicate or out-of-order sequences unless the simulation clearly restarted. Tick 1 may
+		// have been missed, so a large clock regression counts as a restart too.
 		if u.TickSequence <= cur.TickSequence {
-			if !(u.TickSequence == 1 && u.SimulationTime.Before(cur.SimulationTime)) {
+			restarted := (u.TickSequence == 1 && u.SimulationTime.Before(cur.SimulationTime)) ||
+				clockWasReset(cur.SimulationTime, u.SimulationTime)
+			if !restarted {
 				return AggregatedQuote{}, false
 			}
 			cur.CumulativeVolume = 0

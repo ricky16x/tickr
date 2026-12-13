@@ -27,6 +27,12 @@ class HttpMarketDataClient final : public MarketDataSource {
       std::int32_t limit = 200) override;
 
  private:
+  [[nodiscard]] std::vector<Candle> fetch_page(
+      const std::string& symbol,
+      const std::string& interval,
+      std::int32_t limit,
+      std::int32_t offset) const;
+
   std::string host_{"127.0.0.1"};
   std::uint16_t port_{8083};
 };

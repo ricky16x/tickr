@@ -20,7 +20,7 @@ export function ActionButton({
   children,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "default" | "primary" | "buy" | "sell" | "chip";
+  variant?: "default" | "primary" | "buy" | "sell" | "danger" | "chip";
   loading?: boolean;
 }) {
   const v =
@@ -30,9 +30,11 @@ export function ActionButton({
         ? "btn-buy"
         : variant === "sell"
           ? "btn-sell"
-          : variant === "chip"
-            ? "btn-chip"
-            : "";
+          : variant === "danger"
+            ? "btn-danger"
+            : variant === "chip"
+              ? "btn-chip"
+              : "";
   return (
     <button className={`btn ${v} ${className}`.trim()} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
       {loading && <Spinner />}
@@ -60,8 +62,8 @@ export function Pane({
     <section className={`pane ${className}`} style={style}>
       {(title || right) && (
         <header className="pane-h">
-          <span className="text-fg-dim">{title}</span>
-          <span className="ml-auto flex items-center gap-2 normal-case tracking-normal">{right}</span>
+          <h2 className="font-medium text-fg">{title}</h2>
+          <div className="ml-auto flex flex-wrap items-center gap-2 text-xs font-normal">{right}</div>
         </header>
       )}
       <div className={`pane-b ${bodyClass}`}>{children}</div>
@@ -121,9 +123,9 @@ export interface ToastMessage {
 
 export function Toast({ toast }: { toast: ToastMessage | null }) {
   if (!toast) return null;
-  const cls = toast.kind === "error" ? "text-down border-[#6b2c29]" : "text-up border-[#1d5a40]";
+  const cls = toast.kind === "error" ? "text-down border-[#7f1d1d]" : "text-up border-[#065f46]";
   return (
-    <div role="status" aria-live="polite" className={`toast-anim px-2.5 py-1 border bg-canvas ${cls}`}>
+    <div role="status" aria-live="polite" className={`animate-enter rounded-md border bg-raised px-3 py-1.5 text-xs shadow-lg motion-reduce:animate-none ${cls}`}>
       {toast.text}
     </div>
   );
@@ -186,7 +188,7 @@ export function Seg<V extends string>({
   label: string;
 }) {
   return (
-    <div role="group" aria-label={label} className="inline-flex">
+    <div role="group" aria-label={label} className="seg">
       {options.map((o) => {
         const val = typeof o === "string" ? o : o.value;
         const lbl = typeof o === "string" ? o : o.label;
@@ -194,7 +196,7 @@ export function Seg<V extends string>({
           <button
             key={val}
             type="button"
-            className="btn btn-seg -ml-px first:ml-0"
+            className="btn btn-seg"
             aria-pressed={val === value}
             onClick={() => onChange(val)}
           >
@@ -368,16 +370,14 @@ export function MarketClocks({ logicalTime, compact = false }: { logicalTime?: s
   const usTz = fmtUsParts.find((p) => p.type === "timeZoneName")?.value ?? "ET";
 
   return (
-    <span className={`inline-flex items-center ${compact ? "gap-2 text-[11px]" : "gap-3 text-[11.5px]"} whitespace-nowrap`} title={logicalTime ? `Simulation clock (${logicalTime})` : "Wall clock"}>
-      <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">IN</span>
+    <span className={`inline-flex items-center ${compact ? "gap-4" : "gap-4"} whitespace-nowrap`} title={logicalTime ? `Simulation clock (${logicalTime})` : "Wall clock"}>
+      <span className="inline-flex items-center gap-1.5">
         <span className="num text-fg">{fmtIn}</span>
-        <span className="text-[10px] text-fg-faint">IST</span>
+        <span className="text-fg-faint">IST</span>
       </span>
-      <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">US</span>
+      <span className="inline-flex items-center gap-1.5">
         <span className="num text-fg">{usTime}</span>
-        <span className="text-[10px] text-fg-faint">{usTz}</span>
+        <span className="text-fg-faint">{usTz}</span>
       </span>
     </span>
   );

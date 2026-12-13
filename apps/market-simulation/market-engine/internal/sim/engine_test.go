@@ -286,3 +286,12 @@ func TestEnforceSessionsIndiaAndUSMarketHoursAndSpeed(t *testing.T) {
 		}
 	}
 }
+
+func TestShockAppliesSimpleReturn(t *testing.T) {
+	st := newInstrumentState(InstrumentSpec{ID: "X", TickSizeMinor: 1, LotSize: 1, BasePriceMinor: 1_000_000, VolatilityAnnualBPS: 1}, 1)
+	st.addShock(-5000)
+	price, _, _ := st.stepPriceLocked(1, DefaultScenarios()[ScenarioNormal])
+	if price < 499_000 || price > 501_000 {
+		t.Fatalf("-5000 bps shock should halve the price, got %d", price)
+	}
+}

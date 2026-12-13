@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,6 +125,12 @@ func NewProcessor(st NotificationStore, pub TaskPublisher, emailSend, pushSend D
 
 // HandleKafkaEvent persists user notifications idempotently and schedules RabbitMQ email/push tasks.
 func (p *Processor) HandleKafkaEvent(ctx context.Context, topic, _ string, env events.Envelope) error {
+	// matching-engine and order-service both publish to the order topics. Only order-service events
+	// reflect the persisted lifecycle; notifying on both would double every fill and report a
+	// refused cancel as a rejected order.
+	if env.ProducerID == "matching-engine" && strings.HasPrefix(topic, "trading.orders.") {
+		return nil
+	}
 	items, err := domain.BuildFromDomainEvent(topic, env)
 	if err != nil {
 		return err

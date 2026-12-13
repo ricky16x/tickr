@@ -305,14 +305,16 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 func writeError(w http.ResponseWriter, err error) {
 	status := apperrors.HTTPStatusFromError(err)
 	code := "INTERNAL_ERROR"
+	msg := "internal server error" // never expose raw database/gRPC errors to clients
 	var appErr *apperrors.AppError
 	if errors.As(err, &appErr) && appErr.Code != "" {
 		code = string(appErr.Code)
+		msg = appErr.Message
 	}
 	writeJSON(w, status, map[string]any{
 		"error": map[string]string{
 			"code":    code,
-			"message": err.Error(),
+			"message": msg,
 		},
 	})
 }

@@ -6,8 +6,8 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useFetch, useLivePositions, useLocalJSON, useMarketSubscription, useQuote, useReloadOnEvents, useTape } from "@/lib/hooks";
 import { useInstruments } from "@/lib/instruments";
-import { formatDecimal, minorToDecimal, toBigInt } from "@/lib/money";
-import { DataTable, MarketClocks, Pane, Pnl, PriceCell, RequireAuthNotice, Seg, Toast, fmtTime, useToast } from "@/components/ui";
+import { formatDecimal, minorToDecimal, normalizePct, toBigInt } from "@/lib/money";
+import { DataTable, Pane, Pnl, PriceCell, RequireAuthNotice, Seg, Toast, fmtTime, useToast } from "@/components/ui";
 import OrdersTable, { TERMINAL } from "@/features/orders/OrdersTable";
 import CandleChart from "./CandleChart";
 import DepthLadder from "./DepthLadder";
@@ -24,17 +24,16 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, M
 function QuoteStrip({ instrument }: { instrument: { symbol: string; name?: string } | null }) {
   const live = useQuote(instrument?.symbol);
   const rest = useFetch((s) => api.quote(instrument!.symbol, s), [instrument?.symbol], { enabled: !!instrument });
-  const sessionsQ = useFetch((s) => api.sessions(s), [], { refreshMs: 1000 });
   const q = rest.data?.quote;
   const last = live?.last ?? (q ? (q.last_price ?? minorToDecimal(q.last_price_minor)) : undefined);
   const bid = live?.bid ?? (q ? (q.bid_price ?? minorToDecimal(q.bid_price_minor ?? q.bid_minor)) : undefined);
   const ask = live?.ask ?? (q ? (q.ask_price ?? minorToDecimal(q.ask_price_minor ?? q.ask_minor)) : undefined);
-  const chg = live?.changePct ?? q?.change_percent;
+  const chg = live?.changePct ?? normalizePct(q?.change_percent);
   const n = Number(chg);
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 px-2 py-1 min-h-8 border-b border-line bg-surface">
-      <span className="font-mono text-[13px] font-semibold">{instrument?.symbol ?? "—"}</span>
-      <span className="text-fg-faint">{instrument?.name}</span>
+    <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 px-1">
+      <h1 className="text-lg font-semibold">{instrument?.symbol ?? "—"}</h1>
+      <span className="text-fg-dim">{instrument?.name}</span>
       <span className="flex items-center gap-1 text-fg-faint">
         Last <PriceCell value={last} dir={live?.dir ?? 0} />
       </span>
@@ -49,9 +48,6 @@ function QuoteStrip({ instrument }: { instrument: { symbol: string; name?: strin
       </span>
       {live?.scenario && <span className="badge">{live.scenario}</span>}
       {live?.stale && <span className="badge warn">stale</span>}
-      <div className="ml-auto flex items-center gap-2">
-        <MarketClocks logicalTime={sessionsQ.data?.sessions?.[0]?.logical_time} compact />
-      </div>
     </div>
   );
 }
@@ -130,10 +126,10 @@ function RangeStatsBar({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-line bg-canvas px-2 py-1 text-[11px]"
+      className="mt-2 flex flex-wrap items-center gap-1.5 px-1 text-[11px]"
       aria-label="Timeframe highs and lows"
     >
-      <span className="text-[10px] font-semibold uppercase tracking-wider text-fg-faint">High / Low</span>
+      <span className="mr-1 text-xs text-fg-faint">High / Low</span>
       {ranges.map(({ key, hi, lo }) => {
         const isIv = key !== "ALL";
         const active = isIv && activeInterval === key;
@@ -143,11 +139,11 @@ function RangeStatsBar({
             type="button"
             disabled={!isIv}
             onClick={() => isIv && onSelectInterval(key)}
-            className={`inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 transition-colors ${
               active
-                ? "border-[#35507a] bg-[#1a2538] text-fg"
+                ? "border-zinc-600 bg-raised text-fg"
                 : isIv
-                  ? "border-line bg-surface text-fg-dim hover:border-[#2e3b4e] hover:text-fg cursor-pointer"
+                  ? "border-line bg-surface text-fg-dim hover:border-zinc-600 hover:text-fg cursor-pointer"
                   : "border-line bg-surface text-fg-dim"
             }`}
             title={isIv ? `Switch chart to ${key} timeframe` : "Full recorded trading history High / Low"}
@@ -265,21 +261,21 @@ function OpenOrdersPane({
             (confirmAll ? (
               <>
                 <span className="text-down">Cancel {open.length}?</span>
-                <button type="button" className="btn btn-sell !h-5" onClick={cancelAll}>
+                <button type="button" className="btn btn-sell btn-sm" onClick={cancelAll}>
                   Confirm
                 </button>
-                <button type="button" className="btn !h-5" onClick={() => setConfirmAll(false)}>
+                <button type="button" className="btn btn-sm" onClick={() => setConfirmAll(false)}>
                   No
                 </button>
               </>
             ) : (
-              <button type="button" className="btn !h-5" disabled={busy} onClick={() => setConfirmAll(true)}>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setConfirmAll(true)}>
                 Cancel all
               </button>
             ))}
           <button
             type="button"
-            className="btn btn-seg !h-5"
+            className="btn btn-seg btn-sm"
             aria-pressed={thisSymbol}
             onClick={() => setThisSymbol((v) => !v)}
             title="Show only orders for the selected symbol"
@@ -320,7 +316,7 @@ function OpenOrdersPane({
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div role="group" aria-label={label} className="flex items-center gap-1">
-      <span className="text-[10.5px] uppercase tracking-[0.06em] text-fg-faint">{label}</span>
+      <span className="mr-1 text-xs text-fg-faint">{label}</span>
       {children}
     </div>
   );
@@ -398,15 +394,15 @@ export default function TradingTerminal() {
   const effectiveChartHeight = panes.rsi || panes.macd ? Math.max(layout.chartHeight, 440) : layout.chartHeight;
 
   return (
-    <div ref={containerRef} className={`flex min-h-full flex-col ${dragging ? "select-none" : ""}`}>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-surface px-2 py-1">
+    <div ref={containerRef} className={`flex min-h-full flex-col p-3 ${dragging ? "select-none" : ""}`}>
+      <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-2">
         <Group label="Symbol">
           <label className="sr-only" htmlFor="tt-sym">
             Symbol
           </label>
           <select
             id="tt-sym"
-            className="field !w-48"
+            className="field w-48"
             value={instrument ? `${instrument.exchange_id}:${instrument.symbol}` : ""}
             onChange={(e) => {
               const [ex, sym] = e.target.value.split(":");
@@ -442,7 +438,7 @@ export default function TradingTerminal() {
           {overlays.ma && (
             <select
               aria-label="MA period"
-              className="field !w-14 !px-1 font-mono text-[11px]"
+              className="field w-14 px-1 font-mono text-[11px]"
               value={overlays.maPeriod}
               onChange={(e) => setOverlays((s) => ({ ...s, maPeriod: Number(e.target.value) }))}
             >
@@ -478,6 +474,17 @@ export default function TradingTerminal() {
           ))}
         </Group>
         <div className="ml-auto flex items-center gap-2">
+          <a
+            href="#order-ticket"
+            className="btn xl:hidden"
+            onClick={(e) => {
+              e.preventDefault();
+              document.getElementById("order-ticket")?.scrollIntoView({ block: "center" });
+              document.getElementById("ot-qty")?.focus({ preventScroll: true });
+            }}
+          >
+            Order ticket ↓
+          </a>
           <button
             type="button"
             className="btn"
@@ -507,11 +514,11 @@ export default function TradingTerminal() {
       <RangeStatsBar symbol={instrument?.symbol} activeInterval={interval} onSelectInterval={setIntervalV} />
 
       <div
-        className="flex flex-1 flex-col xl:flex-row bg-line gap-px"
+        className="mt-3 flex flex-1 flex-col gap-3 xl:flex-row xl:gap-0"
       >
         {/* Left column: Resizable Chart + Orders/Positions */}
-        <div className="flex min-w-0 flex-1 flex-col bg-line">
-          <div className="relative min-h-0 overflow-hidden bg-surface" style={{ height: effectiveChartHeight }}>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="pane relative flex-none" style={{ height: effectiveChartHeight }}>
             {instrument && (
               <CandleChart
                 key={instrument.symbol}
@@ -533,7 +540,7 @@ export default function TradingTerminal() {
             onDoubleClick={() => setLayout((l) => ({ ...l, chartHeight: DEFAULT_LAYOUT.chartHeight }))}
             title="Drag up/down to resize chart height (double-click to reset)"
           />
-          <div className="grid flex-1 gap-px bg-line xl:grid-cols-2">
+          <div className="grid flex-1 content-start gap-3 min-[1800px]:grid-cols-2">
             <OpenOrdersPane toast={show} symbol={instrument?.symbol} reloadKey={reloadKey} highlightId={highlightId} />
             <Pane title="Positions">
               <Positions />
@@ -555,7 +562,7 @@ export default function TradingTerminal() {
 
         {/* Middle column: Order Book + Tick Tape */}
         <div
-          className="grid grid-rows-[auto_1fr] gap-px bg-line w-full xl:w-[var(--book-w)] shrink-0"
+          className="grid w-full grid-rows-[auto_1fr] gap-3 xl:w-[var(--book-w)] shrink-0"
           style={{ ["--book-w" as string]: `${layout.bookWidth}px` }}
         >
           <Pane title="Order book">
@@ -580,7 +587,7 @@ export default function TradingTerminal() {
 
         {/* Right column: Order Ticket */}
         <div
-          className="w-full xl:w-[var(--ticket-w)] shrink-0 xl:sticky xl:top-0 xl:self-start bg-surface"
+          className="w-full xl:w-[var(--ticket-w)] shrink-0 xl:sticky xl:top-0 xl:self-start"
           style={{ ["--ticket-w" as string]: `${layout.ticketWidth}px` }}
         >
           <Pane
@@ -596,20 +603,9 @@ export default function TradingTerminal() {
         </div>
       </div>
 
-      <div className="fixed bottom-3 left-3 z-30">
+      <div className="fixed bottom-10 left-3 z-30">
         <Toast toast={toast} />
       </div>
-      <a
-        href="#order-ticket"
-        className="btn btn-primary fixed bottom-3 right-3 z-30 !h-9 !px-4 shadow-none xl:hidden"
-        onClick={(e) => {
-          e.preventDefault();
-          document.getElementById("order-ticket")?.scrollIntoView({ block: "center" });
-          document.getElementById("ot-qty")?.focus({ preventScroll: true });
-        }}
-      >
-        Order ticket ↓
-      </a>
       <TradingInfoModal open={infoOpen} onClose={() => setInfoOpen(false)} />
     </div>
   );

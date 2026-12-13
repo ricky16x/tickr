@@ -120,8 +120,8 @@ function validate(f: StrategyForm, needSymbol: boolean): Partial<Record<keyof St
 function Metric({ k, v, tone }: { k: string; v: ReactNode; tone?: string }) {
   return (
     <div>
-      <dt className="text-fg-faint text-[10.5px] uppercase tracking-wider">{k}</dt>
-      <dd className={`num !text-left text-[13px] ${tone ?? ""}`}>{v}</dd>
+      <dt className="text-fg-faint text-xs">{k}</dt>
+      <dd className={`num text-left text-[13px] ${tone ?? ""}`}>{v}</dd>
     </div>
   );
 }
@@ -132,7 +132,7 @@ const tone = (v: number | null | undefined) => (Number(v) > 0 ? "up" : Number(v)
 
 function Metrics({ m }: { m: BacktestMetrics }) {
   return (
-    <dl className="grid grid-cols-2 gap-x-6 gap-y-1 p-2 sm:grid-cols-4 lg:grid-cols-6">
+    <dl className="grid grid-cols-2 gap-x-6 gap-y-3 p-3 sm:grid-cols-4 lg:grid-cols-6">
       <Metric k="Total return" v={f2(m.total_return_pct, "%")} tone={tone(m.total_return_pct)} />
       <Metric k="Annualised ret." v={f2(m.annualized_return_pct, "%")} tone={tone(m.annualized_return_pct)} />
       <Metric k="Sharpe" v={f2(m.sharpe_ratio)} />
@@ -234,7 +234,7 @@ function BacktestTab({
       </label>
       <input
         id={`sl-${k}`}
-        className="field num !text-left"
+        className="field num text-left"
         inputMode="decimal"
         value={String(form[k])}
         onChange={set(k)}
@@ -246,9 +246,9 @@ function BacktestTab({
   );
   const m = run?.metrics;
   return (
-    <div className="grid flex-1 gap-px bg-line xl:grid-cols-[320px_minmax(0,1fr)]">
+    <div className="grid flex-1 gap-3 xl:grid-cols-[320px_minmax(0,1fr)]">
       <Pane title="Strategy configuration">
-        <div className="flex flex-col gap-2 p-2">
+        <div className="flex flex-col gap-3 p-3">
           <div>
             <label className="lbl" htmlFor="sl-saved">
               Saved strategies
@@ -283,9 +283,9 @@ function BacktestTab({
             )}
             {COMMON.slice(0, 2).map(([k, l]) => inp(k, l))}
           </div>
-          <details className="border border-line" open={COMMON.slice(2).some(([k]) => !!errors[k])}>
+          <details className="rounded-md border border-line" open={COMMON.slice(2).some(([k]) => !!errors[k])}>
             <summary className="cursor-pointer select-none px-2 py-1 text-fg-dim hover:text-fg">Advanced: costs and risk limits</summary>
-            <div className="grid grid-cols-2 gap-2 p-2">{COMMON.slice(2).map(([k, l]) => inp(k, l))}</div>
+            <div className="grid grid-cols-2 gap-3 p-3">{COMMON.slice(2).map(([k, l]) => inp(k, l))}</div>
           </details>
           <hr className="border-line" />
           <div>
@@ -325,7 +325,7 @@ function BacktestTab({
           </div>
         </div>
       </Pane>
-      <div className="grid gap-px bg-line content-start">
+      <div className="grid gap-3 content-start">
         {!run ? (
           <Pane title="Backtest result">
             <Empty>Configure a strategy and run a backtest. Results are deterministic and stored in MongoDB by the analytics service.</Empty>
@@ -335,7 +335,7 @@ function BacktestTab({
             <Pane title={`Metrics · ${run.symbol} · ${run.strategy_type} · ${run.run_id}`}>
               {m ? <Metrics m={{ ...m, total_trades: m.total_trades }} /> : <Empty>No metrics returned</Empty>}
             </Pane>
-            <Pane title="Equity curve & underwater drawdown" className="h-[380px]" bodyClass="!overflow-hidden">
+            <Pane title="Equity curve & underwater drawdown" className="h-[380px]" bodyClass="overflow-hidden">
               {(run.equity_curve ?? []).length ? <BacktestChart curve={run.equity_curve!} /> : <Empty>No equity curve in result</Empty>}
             </Pane>
             <Pane title={`Simulated trades (${(run.trades ?? []).length})`} bodyClass="max-h-[320px]">
@@ -392,11 +392,11 @@ function CompareTab({ toast }: { toast: (text: string, kind?: "ok" | "error") =>
   const label = (e: { symbol: string; strategy_id: string; rank_by_sharpe: number }) =>
     `${e.symbol} ${e.strategy_id?.slice(-6) ?? ""} #${e.rank_by_sharpe}`;
   return (
-    <div className="grid gap-px bg-line xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
       <Pane
         title="Completed runs"
         right={
-          <button type="button" className="btn btn-primary !h-5" disabled={sel.length < 2 || busy} onClick={() => void compare()}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={sel.length < 2 || busy} onClick={() => void compare()}>
             {busy ? "Comparing…" : `Compare (${sel.length})`}
           </button>
         }
@@ -430,7 +430,7 @@ function CompareTab({ toast }: { toast: (text: string, kind?: "ok" | "error") =>
           )}
         </Async>
       </Pane>
-      <div className="grid gap-px bg-line content-start">
+      <div className="grid gap-3 content-start">
         <Pane title="Sharpe-ranked comparison">
           {!result ? (
             <Empty>Select two or more runs and compare.</Empty>
@@ -499,13 +499,13 @@ function DiagnosticsTab({ toast }: { toast: (text: string, kind?: "ok" | "error"
   const r = res?.regime;
   const k = res?.risk;
   return (
-    <div className="grid gap-px bg-line">
-      <div className="flex flex-wrap items-end gap-2 bg-surface p-2">
+    <div className="grid gap-3">
+      <div className="pane flex-row flex-wrap items-end gap-3 p-3">
         <div>
           <label className="lbl" htmlFor="dg-sym">
             Symbol
           </label>
-          <select id="dg-sym" className="field !w-44" value={f.symbol} onChange={(e) => setF({ ...f, symbol: e.target.value })}>
+          <select id="dg-sym" className="field w-44" value={f.symbol} onChange={(e) => setF({ ...f, symbol: e.target.value })}>
             <option value="">Select…</option>
             {list.map((i) => (
               <option key={i.id} value={i.symbol}>
@@ -518,7 +518,7 @@ function DiagnosticsTab({ toast }: { toast: (text: string, kind?: "ok" | "error"
           <label className="lbl" htmlFor="dg-int">
             Interval
           </label>
-          <select id="dg-int" className="field !w-24" value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })}>
+          <select id="dg-int" className="field w-24" value={f.interval} onChange={(e) => setF({ ...f, interval: e.target.value })}>
             {INTERVALS.map((i) => (
               <option key={i}>{i}</option>
             ))}
@@ -528,7 +528,7 @@ function DiagnosticsTab({ toast }: { toast: (text: string, kind?: "ok" | "error"
           <label className="lbl" htmlFor="dg-lim">
             Candles
           </label>
-          <input id="dg-lim" className="field !w-24 num" value={f.limit} onChange={(e) => setF({ ...f, limit: e.target.value })} />
+          <input id="dg-lim" className="field w-24 num" value={f.limit} onChange={(e) => setF({ ...f, limit: e.target.value })} />
         </div>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void go()}>
           {busy ? "Analysing…" : "Analyse"}
@@ -539,9 +539,9 @@ function DiagnosticsTab({ toast }: { toast: (text: string, kind?: "ok" | "error"
           <Empty>Run market-regime and risk diagnostics on recent candles (C++ analytics service).</Empty>
         </Pane>
       ) : (
-        <div className="grid gap-px bg-line lg:grid-cols-2">
+        <div className="grid gap-3 lg:grid-cols-2">
           <Pane title="Market regime">
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-1 p-2 sm:grid-cols-3">
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-3 p-3 sm:grid-cols-3">
               <Metric k="Regime" v={r.regime} />
               <Metric k="Trend" v={r.trend} />
               <Metric k="Observations" v={r.observations} />
@@ -552,7 +552,7 @@ function DiagnosticsTab({ toast }: { toast: (text: string, kind?: "ok" | "error"
             </dl>
           </Pane>
           <Pane title="Risk metrics">
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-1 p-2 sm:grid-cols-3">
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-3 p-3 sm:grid-cols-3">
               <Metric k="Total return" v={f2(k.total_return_pct, "%")} tone={tone(k.total_return_pct)} />
               <Metric k="Ann. return" v={f2(k.annualized_return_pct, "%")} />
               <Metric k="Ann. volatility" v={f2(k.annualized_volatility_pct, "%")} />
@@ -586,7 +586,7 @@ function ScenariosTab({ toast }: { toast: (text: string, kind?: "ok" | "error") 
   const reports = useFetch((s) => api.reports(50, s), []);
   const [f, setF] = useState<ScenarioFormState>({
     name: "",
-    regime: "BEAR",
+    regime: "BEAR_MARKET",
     symbol: "",
     drift_annualized_pct: "-20",
     volatility_annualized_pct: "35",
@@ -633,16 +633,16 @@ function ScenariosTab({ toast }: { toast: (text: string, kind?: "ok" | "error") 
     </div>
   );
   return (
-    <div className="grid gap-px bg-line xl:grid-cols-[320px_minmax(0,1fr)]">
+    <div className="grid gap-3 xl:grid-cols-[320px_minmax(0,1fr)]">
       <Pane title="New stress scenario">
-        <form className="flex flex-col gap-2 p-2" onSubmit={create} noValidate>
+        <form className="flex flex-col gap-3 p-3" onSubmit={create} noValidate>
           {inp("name", "Name")}
           <div>
             <label className="lbl" htmlFor="sc-regime">
               Regime
             </label>
             <select id="sc-regime" className="field" value={f.regime} onChange={set("regime")}>
-              {["BULL", "BEAR", "CRASH", "HIGH_VOLATILITY", "NORMAL"].map((r) => (
+              {["NORMAL", "BULL_MARKET", "BEAR_MARKET", "HIGH_VOLATILITY", "MARKET_CRASH", "RECOVERY_RALLY"].map((r) => (
                 <option key={r}>{r}</option>
               ))}
             </select>
@@ -667,7 +667,7 @@ function ScenariosTab({ toast }: { toast: (text: string, kind?: "ok" | "error") 
           </button>
         </form>
       </Pane>
-      <div className="grid gap-px bg-line content-start">
+      <div className="grid gap-3 content-start">
         <Pane title="Scenarios">
           <Async state={scen} isEmpty={(d) => !(d.scenarios ?? []).length} empty="No scenarios saved">
             {(d) => (
@@ -717,8 +717,8 @@ export default function StrategyLabPage() {
   const [toast, show] = useToast();
   if (!accessToken) return <RequireAuthNotice what="Strategy Lab" />;
   return (
-    <div className="flex min-h-full flex-col gap-px bg-line">
-      <div className="flex items-center gap-2 bg-surface px-2 py-1">
+    <div className="flex min-h-full flex-col gap-3 p-3">
+      <div className="toolbar">
         <Seg
           label="Strategy Lab section"
           options={

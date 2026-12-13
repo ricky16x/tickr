@@ -263,10 +263,13 @@ func (s *PostgresOrderStore) CreateAcceptedOrderWithOutbox(ctx context.Context, 
 
 // ApplyMatchingOutcome atomically updates order fill counts, weighted notional, status,
 // order_events history, and outbox notifications, returning the updated Order.
+// cumNotionalMinor is the order's total executed notional as reported by matching-engine, not an
+// increment: concurrent callers read the row before this transaction locks it, so increments
+// computed from that stale read would count the same fill twice.
 func (s *PostgresOrderStore) ApplyMatchingOutcome(
 	ctx context.Context,
 	orderID, newStatus string,
-	filledQty, remainingQty, avgFillPriceMinor, addNotionalMinor int64,
+	filledQty, remainingQty, avgFillPriceMinor, cumNotionalMinor int64,
 	reason, actor string,
 ) (domain.Order, error) {
 	var updated domain.Order
@@ -306,10 +309,10 @@ func (s *PostgresOrderStore) ApplyMatchingOutcome(
 
 		cumNotional := cur.CumulativeNotionalMinor
 		if filledQty > cur.FilledQuantity {
-			cumNotional += addNotionalMinor
-		}
-		if cumNotional == 0 && filledQty > 0 && avgFillPriceMinor > 0 {
-			cumNotional = filledQty * avgFillPriceMinor
+			if cumNotionalMinor <= 0 {
+				cumNotionalMinor = filledQty * avgFillPriceMinor
+			}
+			cumNotional = max(cumNotional, cumNotionalMinor)
 		}
 		computedAvg := avgFillPriceMinor
 		if filledQty > 0 && cumNotional > 0 {
@@ -567,8 +570,9 @@ func insertOutboxTx(ctx context.Context, tx pgx.Tx, topic, partKey, eventType, a
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO order_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW())`,
+		INSERT INTO order_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at, created_at)
+		-- clock_timestamp(), not NOW(): rows of one transaction must keep their emission order for the FIFO relay.
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW(), clock_timestamp())`,
 		uuid.NewString(), env.EventID, topic, partKey, env.EventType, env.AggregateID, raw,
 	)
 	return err
@@ -581,8 +585,9 @@ func (s *PostgresOrderStore) EnqueueOutboxEvent(ctx context.Context, topic, part
 	})
 }
 
-// EnqueueReleaseTask durably queues a reservation release task once per order.
-// Returns (true, nil) if the task was already completed previously.
+// EnqueueReleaseTask durably queues a reservation release task once per order reservation.
+// A retried submission reuses the order ID with a new reservation, so a finished task for an
+// older reservation is replaced. Returns (true, nil) if this release is already queued or done.
 func (s *PostgresOrderStore) EnqueueReleaseTask(ctx context.Context, task domain.ReleaseTask) (bool, error) {
 	if strings.TrimSpace(task.OrderID) == "" || strings.TrimSpace(task.ReservationID) == "" {
 		return true, nil
@@ -594,7 +599,19 @@ func (s *PostgresOrderStore) EnqueueReleaseTask(ctx context.Context, task domain
 			status, next_attempt_at
 		)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', NOW() + INTERVAL '5 seconds')
-		ON CONFLICT (order_id) DO NOTHING`,
+		ON CONFLICT (order_id) DO UPDATE
+		SET side = EXCLUDED.side,
+		    currency = EXCLUDED.currency,
+		    account_id = EXCLUDED.account_id,
+		    reservation_id = EXCLUDED.reservation_id,
+		    correlation_id = EXCLUDED.correlation_id,
+		    release_amount_minor = EXCLUDED.release_amount_minor,
+		    expire = EXCLUDED.expire,
+		    idempotency_key = EXCLUDED.idempotency_key,
+		    status = 'PENDING', attempts = 0, last_error = '', completed_at = NULL,
+		    next_attempt_at = EXCLUDED.next_attempt_at, updated_at = NOW()
+		WHERE order_release_tasks.status = 'DONE'
+		  AND order_release_tasks.reservation_id <> EXCLUDED.reservation_id`,
 		task.OrderID, task.UserID, task.AccountID, task.Side, task.Currency, task.ReservationID,
 		task.CorrelationID, task.ReleaseAmountMinor, task.Expire, task.IdempotencyKey,
 	)

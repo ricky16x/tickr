@@ -162,7 +162,12 @@ export default function CandleChart({
     (async () => {
       const lib = await import("lightweight-charts");
       if (disposed || !host.current) return;
-      chart = lib.createChart(host.current, { ...CHART_THEME, autoSize: true });
+      chart = lib.createChart(host.current, {
+        ...CHART_THEME,
+        // Keep early-session charts (a handful of bars) from stretching one candle across the pane.
+        timeScale: { ...CHART_THEME.timeScale, maxBarSpacing: 28 },
+        autoSize: true,
+      });
       chartRef.current = { chart, lib };
       const candle = chart.addSeries(lib.CandlestickSeries, {
         upColor: COLORS.up,
@@ -200,7 +205,7 @@ export default function CandleChart({
           return;
         }
         const dir = bar.close >= bar.open ? "up" : "down";
-        hud.current.className = `num !text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px] ${dir}`;
+        hud.current.className = `num text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px] ${dir}`;
         hud.current.textContent = `O ${bar.open.toFixed(2)}  H ${bar.high.toFixed(2)}  L ${bar.low.toFixed(2)}  C ${bar.close.toFixed(2)}  V ${(
           v?.value ??
           bar.volume ??
@@ -224,7 +229,7 @@ export default function CandleChart({
     if (!r.candle) return;
     dataRef.current = candles;
     r.candle.setData(candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
-    r.vol.setData(candles.map((c) => ({ time: c.time, value: c.volume, color: c.close >= c.open ? "#2db57a55" : "#e5534b55" })));
+    r.vol.setData(candles.map((c) => ({ time: c.time, value: c.volume, color: c.close >= c.open ? "#34d39955" : "#f8717155" })));
     chartRef.current?.chart.timeScale().fitContent();
   }, [candles, ready]);
 
@@ -246,7 +251,7 @@ export default function CandleChart({
       volume: Number(live.volume ?? 0),
     };
     r.candle.update({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
-    r.vol.update({ time: t, value: bar.volume, color: bar.close >= bar.open ? "#2db57a55" : "#e5534b55" });
+    r.vol.update({ time: t, value: bar.volume, color: bar.close >= bar.open ? "#34d39955" : "#f8717155" });
     if (!last || t > last.time) dataRef.current = [...dataRef.current, bar];
     else dataRef.current[dataRef.current.length - 1] = { ...last, ...bar };
 
@@ -317,7 +322,7 @@ export default function CandleChart({
       }
       if (overlays.bb && d.bollinger) {
         r.bb = (["upper", "middle", "lower"] as const).map((k) => {
-          const s = line(k === "middle" ? "#76839a" : "#4a6fa8", 0, k === "middle" ? { lineStyle: 2, lineWidth: 1 } : { lineWidth: 1 });
+          const s = line(k === "middle" ? "#85858f" : "#4a6fa8", 0, k === "middle" ? { lineStyle: 2, lineWidth: 1 } : { lineWidth: 1 });
           s.setData(align(d.bollinger!, candles, (p) => p[k]));
           return s;
         });
@@ -331,15 +336,15 @@ export default function CandleChart({
       if (panes.rsi && d.rsi) {
         const s = line(COLORS.accent, pane, { lineWidth: 1.25 });
         s.setData(align(d.rsi, candles, (p) => p.value));
-        s.createPriceLine({ price: 70, color: "#6b2c29", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
-        s.createPriceLine({ price: 30, color: "#1d5a40", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+        s.createPriceLine({ price: 70, color: "#7f1d1d", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
+        s.createPriceLine({ price: 30, color: "#065f46", lineWidth: 1, lineStyle: 2, axisLabelVisible: false });
         r.rsi = s;
         lg.push({ k: "RSI(14)", v: f(lastVal(d.rsi)), c: COLORS.accent });
         pane++;
       }
       if (panes.macd && d.macd) {
         const h = chart.addSeries(lib.HistogramSeries, { lastValueVisible: false, priceLineVisible: false }, pane);
-        h.setData(align(d.macd, candles, (p) => p.histogram).map((p) => ({ ...p, color: p.value >= 0 ? "#2db57a88" : "#e5534b88" })));
+        h.setData(align(d.macd, candles, (p) => p.histogram).map((p) => ({ ...p, color: p.value >= 0 ? "#34d39988" : "#f8717188" })));
         const m = line(COLORS.accent, pane, { lineWidth: 1.25 });
         m.setData(align(d.macd, candles, (p) => p.macd_line));
         const sg = line(COLORS.warn, pane, { lineWidth: 1 });
@@ -365,7 +370,7 @@ export default function CandleChart({
 
   return (
     <div className="relative h-full min-h-[220px] w-full overflow-hidden">
-      <div ref={hud} className="num !text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px]" aria-live="off" />
+      <div ref={hud} className="num text-left absolute left-2 top-1 z-10 pointer-events-none text-[11px]" aria-live="off" />
       <div
         ref={host}
         className="absolute inset-0"
@@ -378,7 +383,7 @@ export default function CandleChart({
       {legend.length > 0 && (
         <ul className="pointer-events-none absolute left-2 top-5 z-10 flex flex-wrap gap-x-3 text-[11px] text-fg-dim" aria-label="Indicators">
           {legend.map((l) => (
-            <li key={l.k} className="num !text-left">
+            <li key={l.k} className="num text-left">
               <span className="mr-1 inline-block h-2 w-2" style={{ background: l.c }} aria-hidden="true" />
               {l.k} <span className="text-fg">{l.v}</span>
             </li>

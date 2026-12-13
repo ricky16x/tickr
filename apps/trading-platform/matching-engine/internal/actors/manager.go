@@ -84,6 +84,15 @@ type instrumentActor struct {
 	snapCh        chan snapRequest
 	stopCh        chan struct{}
 	cmdsSinceSnap int64
+	// unresolved holds a command applied in memory whose PostgreSQL commit outcome is unknown.
+	// It must be confirmed or rolled back before the actor applies anything else, and the engine
+	// must not be snapshotted while it is set.
+	unresolved *unresolvedCommand
+}
+
+type unresolvedCommand struct {
+	cmd  matching.Command
+	undo *matching.CommandUndo
 }
 
 // Manager routes commands by instrument_id to dedicated sequential actors.
@@ -96,6 +105,37 @@ type Manager struct {
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	stoppedCh chan struct{}
+
+	// inflight counts command IDs queued or executing, so a durable-log miss is not
+	// mistaken for "never processed" while an actor still owns the command.
+	inflightMu sync.Mutex
+	inflight   map[string]int
+}
+
+func (m *Manager) trackInflight(commandID string) {
+	if commandID == "" {
+		return
+	}
+	m.inflightMu.Lock()
+	m.inflight[commandID]++
+	m.inflightMu.Unlock()
+}
+
+func (m *Manager) untrackInflight(commandID string) {
+	if commandID == "" {
+		return
+	}
+	m.inflightMu.Lock()
+	if m.inflight[commandID]--; m.inflight[commandID] <= 0 {
+		delete(m.inflight, commandID)
+	}
+	m.inflightMu.Unlock()
+}
+
+func (m *Manager) isInflight(commandID string) bool {
+	m.inflightMu.Lock()
+	defer m.inflightMu.Unlock()
+	return m.inflight[commandID] > 0
 }
 
 // NewManager creates an ActorManager ready to dispatch commands across instruments.
@@ -119,6 +159,7 @@ func NewManager(parentCtx context.Context, cfg Config) *Manager {
 		ctx:       ctx,
 		cancel:    cancel,
 		stoppedCh: make(chan struct{}),
+		inflight:  make(map[string]int),
 	}
 }
 
@@ -163,9 +204,11 @@ func (m *Manager) Dispatch(ctx context.Context, cmd matching.Command) (matching.
 	reply := make(chan dispatchOutcome, 1)
 	req := actorRequest{ctx: ctx, cmd: cmd, reply: reply}
 
+	m.trackInflight(cmd.CommandID)
 	select {
 	case actor.inbox <- req:
 	default:
+		m.untrackInflight(cmd.CommandID)
 		if m.ctx.Err() != nil {
 			return matching.CommandResult{}, ErrManagerClosed
 		}
@@ -248,6 +291,10 @@ func (m *Manager) ExportSnapshots() []matching.EngineSnapshot {
 		// Wait until Close() has joined every actor goroutine before reading engines directly.
 		<-m.stoppedCh
 		for _, a := range actors {
+			if a.unresolved != nil {
+				// Memory may hold a command PostgreSQL never committed; recover from the durable log instead.
+				continue
+			}
 			snaps = append(snaps, a.engine.ExportSnapshot())
 		}
 		return snaps
@@ -346,6 +393,7 @@ func (m *Manager) runActor(a *instrumentActor) {
 			sReq.reply <- a.engine.ExportSnapshot()
 		case req := <-a.inbox:
 			m.processActorRequest(a, req)
+			m.untrackInflight(req.cmd.CommandID)
 		}
 	}
 }
@@ -353,6 +401,11 @@ func (m *Manager) runActor(a *instrumentActor) {
 func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 	if m.ctx.Err() != nil {
 		req.reply <- dispatchOutcome{err: ErrManagerClosed}
+		return
+	}
+
+	if err := m.resolvePending(a); err != nil {
+		req.reply <- dispatchOutcome{err: err}
 		return
 	}
 
@@ -402,6 +455,7 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 			}
 
 			if m.ctx.Err() != nil {
+				a.unresolved = &unresolvedCommand{cmd: req.cmd, undo: undo}
 				req.reply <- dispatchOutcome{err: ErrManagerClosed}
 				return
 			}
@@ -419,7 +473,8 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 					return
 				}
 				if lErr != nil {
-					// Persistence outcome unknown: keep current engine state without rolling back.
+					// Persistence outcome unknown: hold the undo journal until the durable log can be read.
+					a.unresolved = &unresolvedCommand{cmd: req.cmd, undo: undo}
 					req.reply <- dispatchOutcome{err: apperrors.Wrap(apperrors.CodeUnavailable, "matching persistence outcome unknown", persistErr)}
 					return
 				}
@@ -443,6 +498,26 @@ func (m *Manager) processActorRequest(a *instrumentActor, req actorRequest) {
 	req.reply <- dispatchOutcome{res: res}
 }
 
+// resolvePending settles a command whose commit outcome was unknown before new work is applied,
+// so later commands never build on (and persist sequence numbers after) uncommitted state.
+func (m *Manager) resolvePending(a *instrumentActor) error {
+	if a.unresolved == nil {
+		return nil
+	}
+	pending := a.unresolved
+	lookupCtx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
+	defer cancel()
+	_, found, err := m.commandReader().LookupCommandResult(lookupCtx, pending.cmd.CommandID)
+	if err != nil {
+		return apperrors.Wrap(apperrors.CodeUnavailable, "matching persistence outcome unknown", err)
+	}
+	if !found {
+		a.engine.Rollback(pending.undo)
+	}
+	a.unresolved = nil
+	return nil
+}
+
 func (m *Manager) commandReader() CommandReader {
 	if m.cfg.CommandReader != nil {
 		return m.cfg.CommandReader
@@ -459,13 +534,20 @@ func (m *Manager) LookupCommandResult(ctx context.Context, commandID string) (ma
 	if reader == nil || commandID == "" {
 		return matching.CommandResult{}, false, nil
 	}
-	return reader.LookupCommandResult(ctx, commandID)
+	// Sample before reading: a command finishing in between is then visible in the durable log.
+	pending := m.isInflight(commandID)
+	res, found, err := reader.LookupCommandResult(ctx, commandID)
+	if err == nil && !found && pending {
+		return matching.CommandResult{}, false, apperrors.New(apperrors.CodeUnavailable, "command is still being processed")
+	}
+	return res, found, err
 }
 
 func (m *Manager) drainQueuedRequests(a *instrumentActor) {
 	for {
 		select {
 		case req := <-a.inbox:
+			m.untrackInflight(req.cmd.CommandID)
 			req.reply <- dispatchOutcome{err: ErrManagerClosed}
 		default:
 			return

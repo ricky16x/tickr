@@ -133,11 +133,12 @@ func TestPostgresOrderIdempotencyOutboxAndConcurrentSellReservations(t *testing.
 	if _, err := st.ApplyMatchingOutcome(ctx, ord.ID, domain.StatusPartiallyFilled, 4, 6, 294500, 4*294500, "", "matching-engine"); err != nil {
 		t.Fatalf("ApplyMatchingOutcome partial: %v", err)
 	}
-	if _, err := st.ApplyMatchingOutcome(ctx, ord.ID, domain.StatusFilled, 10, 0, 294800, 6*295000, "", "matching-engine"); err != nil {
+	if _, err := st.ApplyMatchingOutcome(ctx, ord.ID, domain.StatusFilled, 10, 0, 294800, 4*294500+6*295000, "", "matching-engine"); err != nil {
 		t.Fatalf("ApplyMatchingOutcome filled: %v", err)
 	}
 	fetched, evs, err := st.GetOrder(ctx, userID, ord.ID)
-	if err != nil || fetched.Status != domain.StatusFilled || fetched.FilledQuantity != 10 || len(evs) != 3 {
+	if err != nil || fetched.Status != domain.StatusFilled || fetched.FilledQuantity != 10 || len(evs) != 3 ||
+		fetched.CumulativeNotionalMinor != 4*294500+6*295000 {
 		t.Fatalf("unexpected fetched order/events: ord=%+v evs=%d err=%v", fetched, len(evs), err)
 	}
 	// Attempting invalid post-FILLED cancellation must be ignored or preserve FILLED without reverting state

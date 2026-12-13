@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <iterator>
 #include <json/json.h>
 #include <netdb.h>
 #include <sstream>
@@ -14,6 +15,8 @@
 namespace tickr::market {
 
 namespace {
+
+constexpr std::int32_t kMaxPageSize = 1000;
 
 std::pair<std::string, std::uint16_t> parse_http_host_port(std::string url) {
   const std::string pfx = "http://";
@@ -72,6 +75,31 @@ std::vector<Candle> HttpMarketDataClient::fetch_candles(
     throw std::invalid_argument("limit must not exceed 5000");
   }
 
+  // market-data-api serves at most kMaxPageSize candles per request (newest first), so page backwards.
+  std::vector<Candle> out;
+  out.reserve(static_cast<std::size_t>(effective_limit));
+  std::int32_t offset = 0;
+  while (offset < effective_limit) {
+    const std::int32_t page_limit = std::min(kMaxPageSize, effective_limit - offset);
+    const auto page = fetch_page(symbol, effective_interval, page_limit, offset);
+    // A candle opened between two requests shifts the window; keep only rows older than those collected.
+    const std::string oldest = out.empty() ? std::string{} : out.back().timestamp;
+    std::copy_if(page.begin(), page.end(), std::back_inserter(out),
+                 [&oldest](const Candle& c) { return oldest.empty() || c.timestamp < oldest; });
+    if (page.size() < static_cast<std::size_t>(page_limit)) {
+      break;
+    }
+    offset += page_limit;
+  }
+  std::reverse(out.begin(), out.end());
+  return out;
+}
+
+std::vector<Candle> HttpMarketDataClient::fetch_page(
+    const std::string& symbol,
+    const std::string& interval,
+    std::int32_t limit,
+    std::int32_t offset) const {
   struct addrinfo hints {};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
@@ -109,16 +137,18 @@ std::vector<Candle> HttpMarketDataClient::fetch_candles(
 
   std::ostringstream req;
   req << "GET /api/v1/market/candles/" << symbol
-      << "?interval=" << effective_interval
-      << "&limit=" << effective_limit
-      << " HTTP/1.1\r\n"
+      << "?interval=" << interval
+      << "&limit=" << limit
+      << "&offset=" << offset
+      // HTTP/1.0 keeps the server from using chunked transfer encoding, which this client does not decode.
+      << " HTTP/1.0\r\n"
       << "Host: " << host_ << ":" << port_str << "\r\n"
       << "Connection: close\r\n\r\n";
 
   const std::string req_str = req.str();
   std::size_t off = 0;
   while (off < req_str.size()) {
-    const ssize_t n = ::send(fd, req_str.data() + off, req_str.size() - off, 0);
+    const ssize_t n = ::send(fd, req_str.data() + off, req_str.size() - off, MSG_NOSIGNAL);
     if (n <= 0) {
       if (errno == EINTR) continue;
       throw std::runtime_error("failed writing request to market-data-api");
@@ -141,6 +171,10 @@ std::vector<Candle> HttpMarketDataClient::fetch_candles(
   const auto sep = raw_resp.find("\r\n\r\n");
   if (sep == std::string::npos) {
     throw std::runtime_error("malformed HTTP response from market-data-api");
+  }
+  const std::string status_line = raw_resp.substr(0, raw_resp.find("\r\n"));
+  if (status_line.find(" 200") == std::string::npos) {
+    throw std::runtime_error("market-data-api request failed: " + status_line);
   }
   const std::string body = raw_resp.substr(sep + 4);
 
@@ -180,9 +214,8 @@ std::vector<Candle> HttpMarketDataClient::fetch_candles(
       out.push_back(std::move(item));
     }
   }
-  // market-data-api returns ORDER BY open_time DESC; reverse to chronological (oldest-first).
-  if (out.size() >= 2 && !out.front().timestamp.empty() && !out.back().timestamp.empty() &&
-      out.front().timestamp > out.back().timestamp) {
+  // Normalize to newest-first regardless of upstream ordering; fetch_candles reverses the result.
+  if (out.size() >= 2 && out.front().timestamp < out.back().timestamp) {
     std::reverse(out.begin(), out.end());
   }
   return out;

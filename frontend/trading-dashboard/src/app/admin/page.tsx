@@ -6,7 +6,8 @@ import { invalidateInstrumentsCache } from "@/lib/instruments";
 import { useFetch } from "@/lib/hooks";
 import { ActionButton, Async, DataTable, MarketClocks, Pane, Toast, statusBadge, useToast } from "@/components/ui";
 
-const SCENARIOS = ["NORMAL", "BULL_MARKET", "BEAR_MARKET", "CRASH", "HIGH_VOLATILITY", "SIDEWAYS"];
+// Must match the scenario codes accepted by market-engine (sim.DefaultScenarios).
+const SCENARIOS = ["NORMAL", "BULL_MARKET", "BEAR_MARKET", "HIGH_VOLATILITY", "MARKET_CRASH", "RECOVERY_RALLY"];
 const KEY_STORE = "tickr.admin.key";
 
 export default function AdminPage() {
@@ -113,7 +114,7 @@ export default function AdminPage() {
   }
 
   return (
-    <div className="grid min-h-full grid-rows-[auto_auto_auto_1fr] gap-px bg-line">
+    <div className="grid min-h-full grid-rows-[auto_auto_auto_1fr] gap-3 p-3">
       <Pane
         title={
           <span className="flex items-center gap-2">
@@ -132,7 +133,7 @@ export default function AdminPage() {
         right={<Toast toast={toast} />}
       >
         <form
-          className="flex flex-wrap items-end gap-2 p-2"
+          className="flex flex-wrap items-end gap-3 p-3"
           onSubmit={(e) => {
             e.preventDefault();
             const cleaned = draft.trim();
@@ -150,7 +151,7 @@ export default function AdminPage() {
             <div className="flex items-center gap-1">
               <input
                 id="ad-key"
-                className="field !w-72"
+                className="field w-72"
                 type={showKey ? "text" : "password"}
                 autoComplete="off"
                 placeholder="tickr_local_admin_key"
@@ -190,7 +191,7 @@ export default function AdminPage() {
           <Async state={status} isEmpty={() => false}>
             {() =>
               st && (
-                <div className="flex flex-wrap items-center gap-x-8 gap-y-2 p-2">
+                <div className="flex flex-wrap items-center gap-x-8 gap-y-2 p-3">
                   <div>{statusBadge(st.status)}</div>
                   <MarketClocks logicalTime={st.logical_time} />
                   <div>
@@ -241,16 +242,16 @@ export default function AdminPage() {
         )}
       </Pane>
 
-      <div className="grid gap-px bg-line lg:grid-cols-2">
+      <div className="grid gap-3 lg:grid-cols-2">
         <Pane title="Run control">
-          <div className="flex flex-col gap-3 p-2">
+          <div className="flex flex-col gap-3 p-3">
             <div className="flex flex-wrap gap-2">
               {(
                 [
                   ["start", "Start", "/start", "Simulation started", "buy"],
-                  ["stop", "Stop", "/stop", "Simulation stopped", "sell"],
+                  ["stop", "Stop", "/stop", "Simulation stopped", "danger"],
                   ["pause", "Pause", "/pause", "Simulation paused", "default"],
-                  ["resume", "Resume", "/resume", "Simulation resumed", "primary"],
+                  ["resume", "Resume", "/resume", "Simulation resumed", "default"],
                 ] as const
               ).map(([n, l, p, ok, variant]) => (
                 <ActionButton
@@ -272,7 +273,7 @@ export default function AdminPage() {
                 </label>
                 <input
                   id="ad-speed"
-                  className="field num !text-left !w-28"
+                  className="field num text-left w-28"
                   inputMode="decimal"
                   value={speed}
                   onChange={(e) => setSpeed(e.target.value)}
@@ -311,7 +312,7 @@ export default function AdminPage() {
                 <label className="lbl" htmlFor="ad-scn">
                   Scenario
                 </label>
-                <select id="ad-scn" className="field !w-48" value={scenario} onChange={(e) => setScenario(e.target.value)}>
+                <select id="ad-scn" className="field w-48" value={scenario} onChange={(e) => setScenario(e.target.value)}>
                   {SCENARIOS.map((s) => (
                     <option key={s}>{s}</option>
                   ))}
@@ -329,7 +330,7 @@ export default function AdminPage() {
             </div>
             <div className="border-t border-line pt-2">
               {!confirmReset ? (
-                <ActionButton type="button" variant="sell" disabled={!!busy || !st} onClick={() => setConfirmReset(true)}>
+                <ActionButton type="button" variant="danger" disabled={!!busy || !st} onClick={() => setConfirmReset(true)}>
                   Reset simulation…
                 </ActionButton>
               ) : (
@@ -355,7 +356,7 @@ export default function AdminPage() {
           </div>
         </Pane>
         <Pane title="Market shock injection">
-          <form className="grid grid-cols-2 gap-2 p-2" onSubmit={sendShock} noValidate>
+          <form className="grid grid-cols-2 gap-3 p-3" onSubmit={sendShock} noValidate>
             <div>
               <label className="lbl" htmlFor="sh-ex">
                 Exchange
@@ -385,7 +386,7 @@ export default function AdminPage() {
               </label>
               <input
                 id="sh-bps"
-                className="field num !text-left"
+                className="field num text-left"
                 inputMode="numeric"
                 value={shock.shock_bps}
                 onChange={(e) => setShock({ ...shock, shock_bps: e.target.value })}
@@ -425,8 +426,8 @@ export default function AdminPage() {
               render: (i) => (
                 <ActionButton
                   type="button"
-                  variant={i.trading_status === "ACTIVE" ? "sell" : "buy"}
-                  className="!h-5"
+                  variant={i.trading_status === "ACTIVE" ? "danger" : "buy"}
+                  className="btn-sm"
                   loading={busy === `inst-${i.id}`}
                   disabled={!!busy || !st}
                   onClick={() => toggle(i)}

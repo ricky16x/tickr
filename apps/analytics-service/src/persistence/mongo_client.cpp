@@ -140,7 +140,7 @@ namespace {
 void write_all(int fd, std::span<const std::uint8_t> buf) {
   std::size_t sent = 0;
   while (sent < buf.size()) {
-    const ssize_t n = ::send(fd, buf.data() + sent, buf.size() - sent, 0);
+    const ssize_t n = ::send(fd, buf.data() + sent, buf.size() - sent, MSG_NOSIGNAL);
     if (n <= 0) {
       if (errno == EINTR) {
         continue;
@@ -464,8 +464,14 @@ BsonDocument MongoClient::run_command(const BsonDocument& cmd) {
     return send_op_msg_locked(cmd);
   } catch (const std::exception&) {
     disconnect_locked();
-    ensure_connected_locked();
-    return send_op_msg_locked(cmd);
+    try {
+      ensure_connected_locked();
+      return send_op_msg_locked(cmd);
+    } catch (...) {
+      // Never reuse a socket with an unread reply: the next command would receive this one's data.
+      disconnect_locked();
+      throw;
+    }
   }
 }
 
@@ -515,13 +521,21 @@ std::vector<Json::Value> MongoClient::find_docs(
   BsonDocument cmd;
   cmd.add("find", BsonValue(collection));
   cmd.add("filter", BsonValue(std::move(filter)));
-  cmd.add("limit", BsonValue(limit > 0 ? limit : std::int32_t{50}));
+  const std::int32_t effective_limit = limit > 0 ? limit : std::int32_t{50};
+  cmd.add("limit", BsonValue(effective_limit));
+  // Only firstBatch is read, and its default size is 101 documents.
+  cmd.add("batchSize", BsonValue(effective_limit));
+  cmd.add("singleBatch", BsonValue(true));
   if (sort) {
     cmd.add("sort", BsonValue(std::move(sort)));
   }
   cmd.add("$db", BsonValue(cfg_.database));
 
   const auto resp = run_command(cmd);
+  if (const auto* ok = resp.find("ok"); ok == nullptr || ok->as_double() != 1.0) {
+    const auto* errmsg = resp.find("errmsg");
+    throw std::runtime_error("MongoDB find " + collection + " failed: " + (errmsg ? errmsg->as_string() : "unknown"));
+  }
   std::vector<Json::Value> out;
   const auto* cursor = resp.find("cursor") ? resp.find("cursor")->as_doc() : nullptr;
   const auto* batch = (cursor && cursor->find("firstBatch")) ? cursor->find("firstBatch")->as_array() : nullptr;
@@ -555,7 +569,9 @@ void MongoClient::save_strategy(const StrategyDefinitionDoc& d) {
       .add("initial_capital", BsonValue(d.config.initial_capital))
       .add("position_size_pct", BsonValue(d.config.position_size_pct))
       .add("fee_bps", BsonValue(d.config.fee_bps))
-      .add("slippage_bps", BsonValue(d.config.slippage_bps));
+      .add("slippage_bps", BsonValue(d.config.slippage_bps))
+      .add("stop_loss_pct", BsonValue(d.config.stop_loss_pct))
+      .add("take_profit_pct", BsonValue(d.config.take_profit_pct));
 
   auto doc = std::make_shared<BsonDocument>();
   doc->add("strategy_id", BsonValue(d.strategy_id));
@@ -622,7 +638,11 @@ void MongoClient::save_backtest_run(const tickr::backtesting::BacktestResult& re
   // Cap stored curve points cleanly to keep individual MongoDB documents compact (< 16MB rule).
   auto eq_arr = std::make_shared<BsonArray>();
   const std::size_t step = res.equity_curve.size() > 500 ? (res.equity_curve.size() / 500) : 1;
-  for (std::size_t i = 0; i < res.equity_curve.size(); i += step) {
+  for (std::size_t i = 0; i < res.equity_curve.size(); ++i) {
+    // Always keep the last bar so the stored curve ends at final_equity.
+    if (i % step != 0 && i + 1 != res.equity_curve.size()) {
+      continue;
+    }
     const auto& pt = res.equity_curve[i];
     auto pd = std::make_shared<BsonDocument>();
     pd->add("timestamp", BsonValue(pt.timestamp))

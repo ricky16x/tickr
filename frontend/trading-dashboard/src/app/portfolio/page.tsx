@@ -53,8 +53,8 @@ export default function PortfolioPage() {
 
   if (!en) return <RequireAuthNotice what="the portfolio" />;
   return (
-    <div className="flex min-h-full flex-col gap-px bg-line">
-      <div className="flex flex-wrap items-center gap-2 bg-surface px-2 py-1">
+    <div className="flex min-h-full flex-col gap-3 p-3">
+      <div className="toolbar">
         <Seg label="Currency" options={["INR", "USD"] as const} value={currency} onChange={setCurrency} />
         <ActionButton type="button" variant="primary" loading={busy === "snap"} disabled={!!busy} onClick={() => void run("snap")}>
           {busy === "snap" ? "Capturing…" : "Capture snapshot"}
@@ -63,7 +63,7 @@ export default function PortfolioPage() {
           {busy === "recon" ? "Reconciling…" : "Reconcile"}
         </ActionButton>
         <span className="inline-flex items-center gap-1.5 text-[11px] text-up">
-          <span className="inline-block h-1.5 w-1.5 bg-up dot-live" aria-hidden="true" />
+          <span className="inline-block h-1.5 w-1.5 rounded-full bg-up" aria-hidden="true" />
           Live mark-to-market
         </span>
         <div className="ml-auto">
@@ -75,7 +75,7 @@ export default function PortfolioPage() {
         <Async state={summary} isEmpty={() => !acct} empty={`No ${currency} account found`}>
           {() =>
             acct && (
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-1 p-2 sm:grid-cols-4 lg:grid-cols-8">
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-3 p-3 sm:grid-cols-4 lg:grid-cols-8">
                 {(
                   [
                     ["Total equity", acct.total_equity],
@@ -87,21 +87,21 @@ export default function PortfolioPage() {
                   ] as const
                 ).map(([k, v]) => (
                   <div key={k}>
-                    <dt className="text-fg-faint text-[10.5px] uppercase tracking-wider">{k}</dt>
-                    <dd className="num !text-left text-[13px]">
+                    <dt className="text-fg-faint text-xs">{k}</dt>
+                    <dd className="num text-left text-[13px]">
                       {sym}
                       {formatDecimal(v)}
                     </dd>
                   </div>
                 ))}
                 <div>
-                  <dt className="text-fg-faint text-[10.5px] uppercase tracking-wider">Realized P&amp;L</dt>
+                  <dt className="text-fg-faint text-xs">Realized P&amp;L</dt>
                   <dd className="text-[13px]">
                     <Pnl value={acct.realized_pnl} />
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-fg-faint text-[10.5px] uppercase tracking-wider">Unrealized P&amp;L</dt>
+                  <dt className="text-fg-faint text-xs">Unrealized P&amp;L</dt>
                   <dd className="text-[13px]">
                     <Pnl value={acct.unrealized_pnl} />
                   </dd>
@@ -116,12 +116,12 @@ export default function PortfolioPage() {
         <Pane
           title="Last reconciliation"
           right={
-            <button type="button" className="btn !h-5" onClick={() => setRecon(null)}>
+            <button type="button" className="btn btn-sm" onClick={() => setRecon(null)}>
               Dismiss
             </button>
           }
         >
-          <div className="p-2 font-mono text-[11.5px]">
+          <div className="p-2 font-mono text-xs">
             run {recon.run_id} · {statusBadge(recon.status)} · trades {recon.checked_trades} · positions {recon.checked_positions} · orders{" "}
             {recon.checked_orders} · discrepancies {recon.discrepancy_count} · repaired {recon.repaired_count}
             {recon.details != null && (
@@ -133,7 +133,7 @@ export default function PortfolioPage() {
         </Pane>
       )}
 
-      <Pane title="Equity curve & cumulative return" bodyClass="!overflow-hidden" className="h-[340px]">
+      <Pane title="Equity curve & cumulative return" bodyClass="overflow-hidden" className="h-[340px]">
         {perf.error && !perf.data ? (
           <ErrorState error={perf.error} onRetry={perf.reload} />
         ) : perf.data && !(perf.data.snapshots ?? []).length ? (
@@ -143,7 +143,7 @@ export default function PortfolioPage() {
         )}
       </Pane>
 
-      <div className="grid flex-1 gap-px bg-line xl:grid-cols-2">
+      <div className="grid flex-1 gap-3 xl:grid-cols-2">
         <Pane title={`Holdings (${posRows.length})`}>
           <Async state={positions} isEmpty={() => !posRows.length} empty="No holdings">
             {() => (

@@ -1186,8 +1186,9 @@ func (s *PostgresLedgerStore) insertLedgerOutboxTx(
 		return fmt.Errorf("marshal ledger outbox envelope: %w", err)
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO ledger_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW())`,
+		INSERT INTO ledger_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at, created_at)
+		-- clock_timestamp(), not NOW(): rows of one transaction must keep their emission order for the FIFO relay.
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW(), clock_timestamp())`,
 		uuid.NewString(), env.EventID, topic, partKey, eventType, aggID, raw,
 	)
 	if err != nil {

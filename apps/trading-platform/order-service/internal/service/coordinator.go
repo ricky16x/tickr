@@ -44,7 +44,7 @@ type OrderStore interface {
 	CompleteIdempotency(ctx context.Context, userID, key, orderID string, statusCode int, payload any) error
 	FailIdempotency(ctx context.Context, userID, key string, statusCode int, errPayload any)
 	CreateAcceptedOrderWithOutbox(ctx context.Context, ord domain.Order) error
-	ApplyMatchingOutcome(ctx context.Context, orderID, newStatus string, filledQty, remainingQty, avgFillPriceMinor, addNotionalMinor int64, reason, actor string) (domain.Order, error)
+	ApplyMatchingOutcome(ctx context.Context, orderID, newStatus string, filledQty, remainingQty, avgFillPriceMinor, cumNotionalMinor int64, reason, actor string) (domain.Order, error)
 	GetOrder(ctx context.Context, userID, orderID string) (domain.Order, []domain.OrderEvent, error)
 	ListOrders(ctx context.Context, f store.ListOrdersFilter) ([]domain.Order, int, error)
 	EnqueueOutboxEvent(ctx context.Context, topic, partKey, eventType, aggID, corrID, causID string, payload any) error
@@ -100,7 +100,8 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 	if strings.TrimSpace(in.CorrelationID) == "" {
 		in.CorrelationID = uuid.NewString()
 	}
-	if err := in.ValidateParams(risk.DefaultPolicy().MaxOrderQuantity); err != nil {
+	// The quantity ceiling belongs to the configured risk policy and is enforced by CheckOrder.
+	if err := in.ValidateParams(0); err != nil {
 		return domain.Order{}, apperrors.HTTPStatusFromError(err), nil, err
 	}
 
@@ -145,6 +146,9 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 			return failAndReturn(apperrors.New(apperrors.CodeConflict, "idempotency_key order was already rejected"))
 		}
 		ord = existingOrd
+	} else if !isAppCode(gErr, apperrors.CodeNotFound) {
+		// A failed lookup is not proof of absence: continuing could reserve funds twice for one order.
+		return failAndReturn(apperrors.Wrap(apperrors.CodeUnavailable, "order lookup failed", gErr))
 	} else {
 		assess, err := c.risk.CheckOrder(ctx, in)
 		if err != nil {
@@ -340,10 +344,10 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 		}
 
 		if mResp.GetOrderStatus() != "" {
-			notionalDelta := mResp.GetCumulativeNotionalMinor()
-			if notionalDelta <= 0 {
+			cumNotional := mResp.GetCumulativeNotionalMinor()
+			if cumNotional <= 0 {
 				for _, tr := range mResp.GetTrades() {
-					notionalDelta += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
+					cumNotional += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
 				}
 			}
 			persistCtx, persistCancel := detachContext(ctx, 5*time.Second)
@@ -354,7 +358,7 @@ func (c *Coordinator) SubmitOrder(ctx context.Context, raw domain.SubmitInput) (
 				mResp.GetFilledQuantity(),
 				mResp.GetRemainingQuantity(),
 				mResp.GetAvgFillPrice().GetMinorUnits(),
-				notionalDelta,
+				cumNotional,
 				mResp.GetRejectionReason(),
 				"matching-engine",
 			)
@@ -443,10 +447,6 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 				targetCum += tr.GetPrice().GetMinorUnits() * tr.GetQuantity()
 			}
 		}
-		notionalDelta := int64(0)
-		if targetCum > ord.CumulativeNotionalMinor {
-			notionalDelta = targetCum - ord.CumulativeNotionalMinor
-		}
 		applyCtx, applyCancel := detachContext(ctx, 5*time.Second)
 		updOrd, uErr := c.store.ApplyMatchingOutcome(
 			applyCtx,
@@ -455,7 +455,7 @@ func (c *Coordinator) CancelOrder(ctx context.Context, userID, orderID, correlat
 			mResp.GetFilledQuantity(),
 			mResp.GetRemainingQuantity(),
 			mResp.GetAvgFillPrice().GetMinorUnits(),
-			notionalDelta,
+			targetCum,
 			"cancelled by user",
 			"matching-engine",
 		)
@@ -513,25 +513,17 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 	}
 
 	cur, _, err := c.store.GetOrder(ctx, "", upd.OrderID)
-	if err != nil {
+	if isAppCode(err, apperrors.CodeNotFound) {
 		return nil // unknown or test order not created by this store
+	}
+	if err != nil {
+		return err // transient store failure: let the consumer retry instead of losing the fill
 	}
 	if cur.Status == upd.Status && cur.FilledQuantity == upd.FilledQuantity {
 		if isReleasableTerminal(cur) {
 			c.releaseUnusedAfterTerminal(ctx, cur, cur.Status == domain.StatusExpired)
 		}
 		return nil
-	}
-
-	addNotional := int64(0)
-	if upd.FilledQuantity > cur.FilledQuantity {
-		targetCum := upd.CumulativeNotionalMinor
-		if targetCum <= 0 && upd.AvgFillPriceMinor > 0 {
-			targetCum = upd.FilledQuantity * upd.AvgFillPriceMinor
-		}
-		if targetCum > cur.CumulativeNotionalMinor {
-			addNotional = targetCum - cur.CumulativeNotionalMinor
-		}
 	}
 
 	updated, err := c.store.ApplyMatchingOutcome(
@@ -541,7 +533,7 @@ func (c *Coordinator) HandleMatchingKafkaEvent(ctx context.Context, topic, _ str
 		upd.FilledQuantity,
 		upd.RemainingQuantity,
 		upd.AvgFillPriceMinor,
-		addNotional,
+		upd.CumulativeNotionalMinor,
 		upd.Reason,
 		"matching-engine-event",
 	)
@@ -573,9 +565,9 @@ func (c *Coordinator) releaseFullReservation(ctx context.Context, ord domain.Ord
 	var task domain.ReleaseTask
 	switch {
 	case ord.Side == domain.SideBuy && ord.ReservedAmountMinor > 0:
-		idemKey := "order-release-full:" + ord.ID
+		idemKey := "order-release-full:" + ord.ID + ":" + ord.ReservationID
 		if expire {
-			idemKey = "order-expire:" + ord.ID
+			idemKey = "order-expire:" + ord.ID + ":" + ord.ReservationID
 		}
 		task = domain.ReleaseTask{
 			OrderID:            ord.ID,
@@ -600,7 +592,7 @@ func (c *Coordinator) releaseFullReservation(ctx context.Context, ord domain.Ord
 			CorrelationID:      ord.CorrelationID,
 			ReleaseAmountMinor: ord.Quantity,
 			Expire:             expire,
-			IdempotencyKey:     "sec-release-full:" + ord.ID,
+			IdempotencyKey:     "sec-release-full:" + ord.ID + ":" + ord.ReservationID,
 		}
 	default:
 		return
@@ -624,9 +616,9 @@ func (c *Coordinator) releaseUnusedAfterTerminal(ctx context.Context, ord domain
 			return
 		}
 		useExpire := ord.FilledQuantity == 0 && expire
-		idemKey := "order-release-unused:" + ord.ID
+		idemKey := "order-release-unused:" + ord.ID + ":" + ord.ReservationID
 		if useExpire {
-			idemKey = "order-expire:" + ord.ID
+			idemKey = "order-expire:" + ord.ID + ":" + ord.ReservationID
 		}
 		task = domain.ReleaseTask{
 			OrderID:            ord.ID,
@@ -651,7 +643,7 @@ func (c *Coordinator) releaseUnusedAfterTerminal(ctx context.Context, ord domain
 			CorrelationID:      ord.CorrelationID,
 			ReleaseAmountMinor: ord.RemainingQuantity,
 			Expire:             expire,
-			IdempotencyKey:     "sec-release-unused:" + ord.ID,
+			IdempotencyKey:     "sec-release-unused:" + ord.ID + ":" + ord.ReservationID,
 		}
 	default:
 		return

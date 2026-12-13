@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { Async, DataTable, Pnl, Seg, type TableColumn } from "./ui";
+import { MarketClocks, Async, DataTable, Pnl, Seg, type TableColumn } from "./ui";
 
 interface TestRow {
   id: string;
@@ -78,5 +78,12 @@ describe("Async", () => {
       </Async>,
     );
     expect(screen.getByText("content")).toBeInTheDocument();
+  });
+
+  it("MarketClocks shows the simulation time in both exchange timezones", () => {
+    render(<MarketClocks logicalTime="2026-12-01T04:00:00Z" compact />);
+    expect(screen.getByText("09:30:00")).toBeInTheDocument();
+    expect(screen.getByText("IST")).toBeInTheDocument();
+    expect(screen.getByText("EST")).toBeInTheDocument();
   });
 });

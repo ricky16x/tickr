@@ -120,6 +120,31 @@ func (s *PostgresStore) LoadState(ctx context.Context, tickIntervalFallback time
 	return out, instRows.Err()
 }
 
+// LoadInstrumentSpecs reads the current mutable instrument configuration (without last prices).
+func (s *PostgresStore) LoadInstrumentSpecs(ctx context.Context) ([]sim.InstrumentSpec, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, exchange_id, symbol, currency, tick_size_minor, lot_size, base_price_minor,
+		       volatility_annual_bps, drift_annual_bps, trading_status
+		FROM instruments
+		ORDER BY id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("load instrument specs: %w", err)
+	}
+	defer rows.Close()
+	var out []sim.InstrumentSpec
+	for rows.Next() {
+		var inst sim.InstrumentSpec
+		if err := rows.Scan(
+			&inst.ID, &inst.ExchangeID, &inst.Symbol, &inst.Currency, &inst.TickSizeMinor, &inst.LotSize,
+			&inst.BasePriceMinor, &inst.VolatilityAnnualBPS, &inst.DriftAnnualBPS, &inst.TradingStatus,
+		); err != nil {
+			return nil, fmt.Errorf("scan instrument spec: %w", err)
+		}
+		out = append(out, inst)
+	}
+	return out, rows.Err()
+}
+
 // SaveBatch atomically persists generated ticks, candles, updated simulation config, and session states.
 func (s *PostgresStore) SaveBatch(ctx context.Context, snap sim.StatusSnapshot, batch sim.TickBatch) error {
 	return s.SaveBatchForGeneration(ctx, snap, batch, nil)

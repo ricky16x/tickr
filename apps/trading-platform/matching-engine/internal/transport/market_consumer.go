@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"time"
 
 	"tickr/apps/trading-platform/matching-engine/internal/actors"
 	"tickr/apps/trading-platform/matching-engine/internal/matching"
@@ -19,12 +18,11 @@ var MarketTopics = []string{
 }
 
 type marketTickPayload struct {
-	InstrumentID string    `json:"instrument_id"`
-	ExchangeID   string    `json:"exchange_id"`
-	Symbol       string    `json:"symbol"`
-	Currency     string    `json:"currency"`
-	PriceMinor   int64     `json:"price_minor"`
-	LogicalTime  time.Time `json:"logical_time"`
+	InstrumentID string `json:"instrument_id"`
+	ExchangeID   string `json:"exchange_id"`
+	Symbol       string `json:"symbol"`
+	Currency     string `json:"currency"`
+	PriceMinor   int64  `json:"price_minor"`
 }
 
 type marketBookLevel struct {
@@ -33,12 +31,11 @@ type marketBookLevel struct {
 }
 
 type marketBookPayload struct {
-	ExchangeID     string            `json:"exchange_id"`
-	Symbol         string            `json:"symbol"`
-	Currency       string            `json:"currency"`
-	Bids           []marketBookLevel `json:"bids"`
-	Asks           []marketBookLevel `json:"asks"`
-	SimulationTime time.Time         `json:"simulation_time"`
+	ExchangeID string            `json:"exchange_id"`
+	Symbol     string            `json:"symbol"`
+	Currency   string            `json:"currency"`
+	Bids       []marketBookLevel `json:"bids"`
+	Asks       []marketBookLevel `json:"asks"`
 }
 
 // MarketConsumer handles inbound market simulation events and routes them cleanly to instrument actors.
@@ -71,10 +68,8 @@ func (c *MarketConsumer) HandleMessage(ctx context.Context, topic, _ string, env
 		if instID == "" || tick.PriceMinor <= 0 {
 			return nil
 		}
-		now := tick.LogicalTime
-		if now.IsZero() {
-			now = env.EventTimestamp
-		}
+		// Now is left zero so the actor stamps wall-clock time: order expires_at and submitted
+		// trades use wall time, while the simulation clock can lag or lead it by days.
 		_, err := c.mgr.Dispatch(ctx, matching.Command{
 			CommandID:      "mkt-tick-" + env.EventID,
 			Type:           matching.CmdPriceTick,
@@ -84,7 +79,6 @@ func (c *MarketConsumer) HandleMessage(ctx context.Context, topic, _ string, env
 			Currency:       tick.Currency,
 			LastPriceMinor: tick.PriceMinor,
 			CorrelationID:  env.CorrelationID,
-			Now:            now,
 		})
 		return err
 
@@ -116,7 +110,6 @@ func (c *MarketConsumer) HandleMessage(ctx context.Context, topic, _ string, env
 			SynBids:       bids,
 			SynAsks:       asks,
 			CorrelationID: env.CorrelationID,
-			Now:           bk.SimulationTime,
 		})
 		return err
 	}

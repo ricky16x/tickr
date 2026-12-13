@@ -197,7 +197,7 @@ export default function Observatory() {
   const ready = SERVICES.filter(([p]) => rows[p]?.ready?.ok).length;
 
   return (
-    <div className="grid min-h-full gap-px bg-line">
+    <div className="grid min-h-full gap-3 p-3">
       <Pane title={`Service readiness · ${ready}/${SERVICES.length} ready · polled every ${POLL_MS / 1000}s from /readyz and /metrics`}>
         {Object.keys(rows).length > 0 && ready < SERVICES.length && (
           <p className="border-b border-line px-2 py-1.5 text-fg-dim">
@@ -249,12 +249,12 @@ export default function Observatory() {
         </table>
       </Pane>
 
-      <div className="grid gap-px bg-line lg:grid-cols-3">
+      <div className="grid gap-3 lg:grid-cols-3">
         {(
           [
             ["rps", "Requests / s"],
             ["lat", "Avg latency (ms)"],
-            ["rss", "Resident memory (bytes)"],
+            ["rss", "Resident memory (MB)"],
           ] as const
         ).map(([k, label]) => (
           <Pane key={k} title={`${SERVICES.find(([p]) => p === focus)?.[1]} · ${label}`}>
@@ -264,13 +264,13 @@ export default function Observatory() {
               ) : (
                 <Empty>{f ? "No data yet — metric unavailable or still sampling" : "Loading…"}</Empty>
               )}
-              <div className="num mt-1 text-fg-dim">latest {fmt(f?.h[k].at(-1), k === "rss" ? 0 : 2)}</div>
+              <div className="num mt-1 text-fg-dim">latest {k === "rss" ? fmt(f?.h.rss.at(-1) == null ? null : f.h.rss.at(-1)! / 1048576, 0) : fmt(f?.h[k].at(-1), 2)}</div>
             </div>
           </Pane>
         ))}
       </div>
 
-      <div className="grid gap-px bg-line xl:grid-cols-2">
+      <div className="grid gap-3 xl:grid-cols-2">
         <Pane title="WebSocket stream health">
           <StreamHealth />
         </Pane>

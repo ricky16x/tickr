@@ -15,6 +15,7 @@
 #include <netinet/in.h>
 #include <sstream>
 #include <sys/socket.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -435,4 +436,77 @@ TEST(AnalyticsServiceSecurityTest, RejectsCrlfPathInjectionAndIntegerNarrowingBy
   EXPECT_THROW((void)client.fetch_candles("TCS\r\nHost: evil", "1m", 10), std::invalid_argument);
   EXPECT_THROW((void)client.fetch_candles("../../etc", "1m", 10), std::invalid_argument);
   EXPECT_THROW((void)client.fetch_candles("TCS", "1m\r\nX: y", 10), std::invalid_argument);
+}
+
+// Minimal market-data-api stand-in that behaves like Go's net/http: 1000-row pages, newest first,
+// and chunked bodies for HTTP/1.1 clients.
+TEST(HttpMarketDataClientTest, PagesBeyondApiLimitWithoutChunkedEncoding) {
+  const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_GE(lfd, 0);
+  struct sockaddr_in addr {};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(::bind(lfd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)), 0);
+  ASSERT_EQ(::listen(lfd, 4), 0);
+  socklen_t len = sizeof(addr);
+  ASSERT_EQ(::getsockname(lfd, reinterpret_cast<struct sockaddr*>(&addr), &len), 0);
+
+  std::vector<std::string> requests;
+  std::thread server([&]() {
+    for (int i = 0; i < 2; ++i) {
+      const int cfd = ::accept(lfd, nullptr, nullptr);
+      if (cfd < 0) return;
+      std::string req;
+      char buf[1024];
+      while (req.find("\r\n\r\n") == std::string::npos) {
+        const ssize_t n = ::recv(cfd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        req.append(buf, static_cast<std::size_t>(n));
+      }
+      requests.push_back(req.substr(0, req.find("\r\n")));
+      const int rows = i == 0 ? 1000 : 500;
+      const int newest = i == 0 ? 9999 : 8999;
+      std::string body = "{\"candles\":[";
+      for (int r = 0; r < rows; ++r) {
+        body += (r ? "," : "") + std::string("{\"open_time\":\"T") + std::to_string(newest - r) + "\",\"close\":\"1.50\",\"volume\":1}";
+      }
+      body += "]}";
+      const std::string resp = "HTTP/1.0 200 OK\r\n\r\n" + body;
+      std::size_t off = 0;
+      while (off < resp.size()) {
+        const ssize_t n = ::send(cfd, resp.data() + off, resp.size() - off, MSG_NOSIGNAL);
+        if (n <= 0) break;
+        off += static_cast<std::size_t>(n);
+      }
+      ::close(cfd);
+    }
+  });
+
+  tickr::market::HttpMarketDataClient client("http://127.0.0.1:" + std::to_string(ntohs(addr.sin_port)));
+  const auto candles = client.fetch_candles("TCS", "1m", 1500);
+  server.join();
+  ::close(lfd);
+
+  ASSERT_EQ(candles.size(), 1500U);
+  EXPECT_EQ(candles.front().timestamp, "T8500");
+  EXPECT_EQ(candles.back().timestamp, "T9999");
+  ASSERT_EQ(requests.size(), 2U);
+  EXPECT_EQ(requests[0], "GET /api/v1/market/candles/TCS?interval=1m&limit=1000&offset=0 HTTP/1.0");
+  EXPECT_EQ(requests[1], "GET /api/v1/market/candles/TCS?interval=1m&limit=500&offset=1000 HTTP/1.0");
+}
+
+TEST(AnalyticsAnnualizationTest, UsesCandleIntervalForDefaultPeriodsPerYear) {
+  InMemoryRepo repo;
+  FakeMarketData market;
+  tickr::analytics::AnalyticsCoordinator coordinator(repo, market);
+  auto volatility = [&](const char* interval) {
+    Json::Value req(Json::objectValue);
+    req["symbol"] = "TCS";
+    req["interval"] = interval;
+    return coordinator.compute_risk_metrics(req)["annualized_volatility_pct"].asDouble();
+  };
+  const double daily = volatility("1d");
+  ASSERT_GT(daily, 0.0);
+  EXPECT_NEAR(volatility("1m") / daily, std::sqrt(390.0), 1e-6);
+  EXPECT_NEAR(volatility("1h") / daily, std::sqrt(6.5), 1e-6);
 }

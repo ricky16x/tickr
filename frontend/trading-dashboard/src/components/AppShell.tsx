@@ -32,10 +32,10 @@ const NAV: ReadonlyArray<readonly [string, string]> = [
 
 function WsDot({ socket, label }: { socket: ManagedSocket; label: string }) {
   const s = useSocketStats(socket);
-  const cls = s.state === "open" ? "bg-up dot-live" : s.state === "idle" || s.state === "closed" ? "bg-fg-faint rounded-full" : "bg-warn rounded-full";
+  const cls = s.state === "open" ? "bg-up" : s.state === "idle" || s.state === "closed" ? "bg-fg-faint" : "bg-warn";
   return (
-    <span className="flex items-center gap-1 text-fg-faint transition-colors" title={`${label}: ${s.state}`}>
-      <span className={`inline-block h-1.5 w-1.5 ${cls}`} aria-hidden="true" />
+    <span className="flex items-center gap-1.5 whitespace-nowrap text-fg-dim" title={`${label}: ${s.state}`}>
+      <span className={`inline-block h-1.5 w-1.5 rounded-full ${cls}`} aria-hidden="true" />
       {label}
     </span>
   );
@@ -46,9 +46,9 @@ function SessionStrip() {
   const sessions = data?.sessions ?? [];
   const clock = sessions[0]?.logical_time;
   return (
-    <div className="flex items-center gap-2.5 whitespace-nowrap text-fg-dim">
+    <div className="flex items-center gap-4 whitespace-nowrap text-fg-dim">
       {sessions.map((s) => (
-        <span key={s.exchange_id} className="flex items-center gap-1">
+        <span key={s.exchange_id} className="flex items-center gap-1.5">
           {s.exchange_id}
           <span className={`badge ${s.state === "OPEN" ? "ok" : s.state === "CLOSED" ? "bad" : "warn"}`}>{s.state}</span>
         </span>
@@ -81,16 +81,16 @@ function CommandBar({ open, onClose }: { open: boolean; onClose: () => void }) {
     onClose();
   };
   return (
-    <div className="modal-backdrop fixed inset-0 z-50 bg-black/65" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 bg-black/60 px-4 backdrop-blur-sm" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-label="Symbol search"
-        className="modal-panel mx-auto mt-16 w-[min(520px,94vw)] border border-line bg-surface overflow-hidden"
+        className="pane mx-auto mt-24 max-w-lg animate-enter shadow-2xl motion-reduce:animate-none"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <input
           ref={input}
-          className="field !h-8 !border-0 border-b !border-line text-[13px]"
+          className="h-11 w-full border-b border-line bg-transparent px-4 outline-none placeholder:text-fg-faint"
           placeholder="Jump to symbol…  (Enter to open, Esc to close)"
           value={q}
           aria-label="Search symbols"
@@ -111,13 +111,13 @@ function CommandBar({ open, onClose }: { open: boolean; onClose: () => void }) {
             }
           }}
         />
-        <ul role="listbox" className="max-h-80 overflow-auto">
+        <ul role="listbox" className="max-h-80 overflow-auto p-1">
           {hits.map((i, n) => (
             <li
               key={i.id}
               role="option"
               aria-selected={n === idx}
-              className={`flex cursor-pointer items-center gap-3 px-2 h-7 ${n === idx ? "bg-raised" : ""}`}
+              className={`flex h-9 cursor-pointer items-center gap-3 rounded-md px-3 ${n === idx ? "bg-raised" : ""}`}
               onMouseEnter={() => setIdx(n)}
               onClick={() => go(i)}
             >
@@ -167,41 +167,18 @@ export default function AppShell({ children }: { children: ReactNode }) {
     router.push("/login");
   }
 
-  // Spawn an expanding click ripple from pointer coordinates on any enabled .btn across the app
-  useEffect(() => {
-    const onPointerDown = (ev: PointerEvent) => {
-      const target = ev.target as HTMLElement | null;
-      const btn = target?.closest?.(".btn") as HTMLButtonElement | null;
-      if (!btn || btn.disabled) return;
-      const rect = btn.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const size = Math.max(rect.width, rect.height);
-      const rip = document.createElement("span");
-      rip.className = "btn-ripple";
-      rip.setAttribute("aria-hidden", "true");
-      rip.style.width = `${size}px`;
-      rip.style.height = `${size}px`;
-      rip.style.left = `${ev.clientX - rect.left}px`;
-      rip.style.top = `${ev.clientY - rect.top}px`;
-      btn.appendChild(rip);
-      setTimeout(() => rip.remove(), 480);
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, []);
-
   if (pathname === "/login") return <>{children}</>;
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-10 flex-none items-center gap-3 border-b border-line bg-surface px-2.5">
-        <Link href="/overview" className="font-semibold tracking-[0.18em] text-fg transition-transform duration-150 hover:scale-105 active:scale-95">
+      <header className="flex h-12 flex-none items-center gap-4 border-b border-line px-4">
+        <Link href="/overview" className="text-[15px] font-semibold">
           TICKR
         </Link>
-        <button type="button" className="btn md:hidden" aria-expanded={navOpen} aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>
+        <button type="button" className="btn lg:hidden" aria-expanded={navOpen} aria-label="Toggle navigation" onClick={() => setNavOpen((o) => !o)}>
           Menu
         </button>
-        <nav aria-label="Workspaces" className="hidden items-center gap-0.5 md:flex">
+        <nav aria-label="Workspaces" className="hidden items-center gap-1 lg:flex">
           {NAV.map(([href, label]) => {
             const active = pathname === href || pathname.startsWith(href + "/");
             return (
@@ -209,8 +186,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 key={href}
                 href={href}
                 aria-current={active ? "page" : undefined}
-                className={`px-2.5 h-7 rounded-md flex items-center whitespace-nowrap transition-all duration-150 active:scale-95 ${
-                  active ? "bg-[#1b273a] text-fg shadow-[inset_0_0_0_1px_#35507a]" : "text-fg-dim hover:bg-raised hover:text-fg"
+                className={`flex h-8 items-center whitespace-nowrap rounded-md px-2.5 transition-colors ${
+                  active ? "bg-raised font-medium text-fg" : "text-fg-dim hover:text-fg"
                 }`}
               >
                 {label}
@@ -218,17 +195,11 @@ export default function AppShell({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
-        <button type="button" className="btn ml-2 hidden w-44 justify-between text-fg-faint lg:inline-flex" onClick={() => setCmd(true)}>
-          <span>Symbol search</span>
-          <kbd className="font-mono">/</kbd>
-        </button>
-        <div className="ml-auto hidden items-center gap-3 xl:flex">
-          <SessionStrip />
-          <WsDot socket={marketSocket} label="MKT" />
-          <WsDot socket={ordersSocket} label="ORD" />
-          <WsDot socket={portfolioSocket} label="PF" />
-        </div>
-        <div className="ml-auto flex items-center gap-2 xl:ml-3">
+        <div className="ml-auto flex items-center gap-3">
+          <button type="button" className="btn hidden w-40 justify-between text-fg-faint xl:inline-flex" onClick={() => setCmd(true)}>
+            <span>Search symbols</span>
+            <kbd className="font-mono">/</kbd>
+          </button>
           {accessToken ? (
             <>
               <span className="hidden max-w-[10rem] truncate text-fg-dim lg:inline">{user?.display_name || user?.email}</span>
@@ -244,15 +215,23 @@ export default function AppShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       {navOpen && (
-        <nav aria-label="Workspaces (mobile)" className="flex flex-col border-b border-line bg-surface md:hidden">
+        <nav aria-label="Workspaces (mobile)" className="flex flex-col border-b border-line bg-surface p-2 lg:hidden">
           {NAV.map(([href, label]) => (
-            <Link key={href} href={href} className="px-3 h-8 flex items-center border-b border-line text-fg-dim">
+            <Link key={href} href={href} className="flex h-9 items-center rounded-md px-3 text-fg-dim hover:bg-raised hover:text-fg">
               {label}
             </Link>
           ))}
         </nav>
       )}
       <main className="min-h-0 flex-1 overflow-auto">{children}</main>
+      <footer className="flex h-8 flex-none items-center gap-4 overflow-x-auto border-t border-line px-4 text-xs">
+        <SessionStrip />
+        <div className="ml-auto flex items-center gap-4">
+          <WsDot socket={marketSocket} label="Market" />
+          <WsDot socket={ordersSocket} label="Orders" />
+          <WsDot socket={portfolioSocket} label="Portfolio" />
+        </div>
+      </footer>
       <CommandBar open={cmd} onClose={() => setCmd(false)} />
     </div>
   );

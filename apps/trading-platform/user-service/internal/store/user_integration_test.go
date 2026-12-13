@@ -82,7 +82,19 @@ func TestPostgresUserAuthRefreshRotationAndConcurrency(t *testing.T) {
 		t.Fatalf("RotateRefreshToken failed: %v", err)
 	}
 
-	// Reusing old hash1 must fail and revoke active hash2
+	// Within the grace window a concurrent tab may replay hash1 exactly once; a second replay fails.
+	_, graceHash, _ := auth.GenerateRefreshToken()
+	if _, err := st.RotateRefreshToken(ctx, hash1, graceHash, time.Now().UTC().Add(time.Hour), "go-test", "127.0.0.1"); err != nil {
+		t.Fatalf("expected single grace-window replacement, got %v", err)
+	}
+	if _, err := st.RotateRefreshToken(ctx, hash1, "unused", time.Now().UTC().Add(time.Hour), "go-test", "127.0.0.1"); err == nil {
+		t.Fatal("expected second replay to be rejected")
+	}
+
+	// Reusing hash1 after the grace window must fail and revoke active hash2
+	if _, err := pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = revoked_at - INTERVAL '1 minute' WHERE token_hash = $1`, hash1); err != nil {
+		t.Fatalf("age revoked token: %v", err)
+	}
 	if _, err := st.RotateRefreshToken(ctx, hash1, "unused", time.Now().UTC().Add(time.Hour), "go-test", "127.0.0.1"); err == nil {
 		t.Fatal("expected revoked token reuse error")
 	}

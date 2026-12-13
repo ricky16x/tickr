@@ -93,7 +93,12 @@ std::int32_t parse_limit_param(const std::string& query) {
   std::string kv;
   while (std::getline(ss, kv, '&')) {
     if (kv.rfind("limit=", 0) == 0) {
-      const int v = std::stoi(kv.substr(6));
+      int v = 0;
+      try {
+        v = std::stoi(kv.substr(6));
+      } catch (const std::exception&) {
+        throw tickr::analytics::AnalyticsValidationError("'limit' must be an integer");
+      }
       if (v > 0 && v <= 500) {
         return static_cast<std::int32_t>(v);
       }

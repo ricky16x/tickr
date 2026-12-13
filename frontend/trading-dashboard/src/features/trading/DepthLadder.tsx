@@ -32,7 +32,7 @@ const Row = memo(function Row({
       onKeyDown={(e) => e.key === "Enter" && onPick(price, side)}
     >
       <span className="depth-bar" style={{ width: `${pct}%`, background: side === "ask" ? "var(--color-down)" : "var(--color-up)" }} />
-      <span className={`num !text-left relative ${side === "ask" ? "down" : "up"}`}>{formatDecimal(price)}</span>
+      <span className={`num text-left relative ${side === "ask" ? "down" : "up"}`}>{formatDecimal(price)}</span>
       <span className="num relative">{qty.toLocaleString("en-US")}</span>
       <span className="num relative text-fg-faint">{userQty ? userQty.toLocaleString("en-US") : ""}</span>
     </div>
@@ -69,8 +69,8 @@ export default function DepthLadder({
   const bestBid = bids[0]?.price;
   const bestAsk = asks[0]?.price;
   return (
-    <div className="text-[11.5px]" aria-label="Order book depth">
-      <div className="depth-row !h-5 text-fg-faint">
+    <div className="text-xs" aria-label="Order book depth">
+      <div className="depth-row btn-sm text-fg-faint">
         <span>PRICE</span>
         <span className="text-right">SIZE</span>
         <span className="text-right" title="Aggregate resting limit-order quantity from real user accounts">
@@ -80,7 +80,7 @@ export default function DepthLadder({
       {[...asks].reverse().map((l) => (
         <Row key={`a${l.price_minor}`} price={l.price} qty={qty(l)} userQty={l.user_quantity} max={max} side="ask" onPick={onPick} />
       ))}
-      <div className="flex items-center justify-between border-y border-line bg-canvas px-2 h-6 num !text-left">
+      <div className="flex items-center justify-between border-y border-line bg-canvas px-3 h-7 num text-left">
         <span className="text-fg-faint">SPREAD</span>
         <span>{bestBid && bestAsk ? `${formatDecimal(bestBid)} / ${formatDecimal(bestAsk)}` : "—"}</span>
       </div>

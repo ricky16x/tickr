@@ -125,7 +125,9 @@ func run() int {
 	}
 	defer func() { _ = marketConn.Close() }()
 
-	var rmqPub *rabbitmq.Publisher
+	// Interface-typed on purpose: a nil *rabbitmq.Publisher stored in it would compare non-nil
+	// and panic on the first settlement when RabbitMQ is unavailable.
+	var rmqPub service.TaskPublisher
 	rmqURL := envOrDefault("RABBITMQ_URL", "")
 	if rmqURL != "" {
 		p, rErr := rabbitmq.NewPublisher(rabbitmq.Config{URL: rmqURL, ConfirmTimeout: 5 * time.Second})
@@ -133,7 +135,7 @@ func run() int {
 			log.Warn("rabbitmq publisher unavailable; background snapshots disabled until connected", "error", rErr)
 		} else {
 			rmqPub = p
-			defer func() { _ = rmqPub.Close() }()
+			defer func() { _ = p.Close() }()
 		}
 	}
 

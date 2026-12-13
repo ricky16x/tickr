@@ -69,8 +69,8 @@ export default function OverviewPage() {
   const { riskAlerts } = usePrivateEvents();
 
   return (
-    <div className="grid min-h-full gap-px bg-line lg:grid-cols-[minmax(0,1fr)_340px]">
-      <div className="grid gap-px bg-line grid-rows-[auto_minmax(320px,1fr)_auto]">
+    <div className="grid min-h-full gap-3 p-3 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid gap-3 grid-rows-[auto_minmax(320px,1fr)_auto]">
         <Pane title="Accounts">
           {!en ? (
             <RequireAuthNotice what="account equity" />
@@ -134,7 +134,7 @@ export default function OverviewPage() {
         <Pane
           title="Equity curve & cumulative return"
           right={<Seg label="Currency" options={["INR", "USD"] as const} value={currency} onChange={setCurrency} />}
-          bodyClass="!overflow-hidden"
+          bodyClass="overflow-hidden"
         >
           {!en ? (
             <RequireAuthNotice what="the equity curve" />
@@ -173,7 +173,7 @@ export default function OverviewPage() {
           )}
         </Pane>
       </div>
-      <div className="grid gap-px bg-line grid-rows-[auto_auto_1fr]">
+      <div className="grid gap-3 grid-rows-[auto_auto_1fr]">
         <Pane title="Market sessions">
           <Async state={sessions} isEmpty={(d) => !(d.sessions ?? []).length} empty="No session data">
             {(d) => (

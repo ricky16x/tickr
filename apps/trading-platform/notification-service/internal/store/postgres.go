@@ -137,7 +137,7 @@ func (s *PostgresStore) ListUserNotifications(ctx context.Context, userID, chann
 		return nil, err
 	}
 	defer rows.Close()
-	var out []domain.Notification
+	out := make([]domain.Notification, 0)
 	for rows.Next() {
 		var n domain.Notification
 		if err := rows.Scan(

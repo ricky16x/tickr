@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { LiveQuote, PortfolioAccountSummary, PositionRecord, RawCandle, TapeEntry } from "@/types";
 import { useAuth } from "./auth";
-import { formatMinor, parseDecimalToMinor, toBigInt } from "./money";
+import { minorToDecimal, parseDecimalToMinor, toBigInt } from "./money";
 import {
   books,
   liveCandles,
@@ -269,10 +269,14 @@ export function useThrottled<T>(value: T, ms: number): T {
   return v;
 }
 
-/** Re-renders on any quote change; returns the live Map (symbol -> quote). */
+/**
+ * Re-renders on any quote change. Returns a fresh Map per store version: the store mutates one Map
+ * in place, so returning it directly would make every `useMemo([quotes])` consumer go stale.
+ */
 export function useAllQuotes(): Map<string, LiveQuote> {
-  useSyncExternalStore(quotes.subscribeAny, quotes.version, () => 0);
-  return quotes.all();
+  const version = useSyncExternalStore(quotes.subscribeAny, quotes.version, () => 0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => new Map(quotes.all()), [version]);
 }
 
 /**
@@ -306,11 +310,11 @@ export function useLivePositions(rawPositions: PositionRecord[] | undefined): Po
       const unrMinor = mvMinor - costBasis;
       return {
         ...p,
-        market_price: formatMinor(liveMark),
+        market_price: minorToDecimal(liveMark),
         market_price_minor: Number(liveMark),
-        market_value: formatMinor(mvMinor),
+        market_value: minorToDecimal(mvMinor),
         market_value_minor: Number(mvMinor),
-        unrealized_pnl: formatMinor(unrMinor),
+        unrealized_pnl: minorToDecimal(unrMinor),
         unrealized_pnl_minor: Number(unrMinor),
       };
     });
@@ -341,11 +345,11 @@ export function useLiveAccountsSummary(
       const equityMinor = cashTotalMinor + holdingsMinor;
       return {
         ...a,
-        holdings_market_value: formatMinor(holdingsMinor),
+        holdings_market_value: minorToDecimal(holdingsMinor),
         holdings_market_minor: Number(holdingsMinor),
-        unrealized_pnl: formatMinor(unrealizedMinor),
+        unrealized_pnl: minorToDecimal(unrealizedMinor),
         unrealized_pnl_minor: Number(unrealizedMinor),
-        total_equity: formatMinor(equityMinor),
+        total_equity: minorToDecimal(equityMinor),
         total_equity_minor: Number(equityMinor),
       };
     });

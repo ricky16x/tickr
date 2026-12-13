@@ -1,6 +1,7 @@
 "use client";
 import type { LiveQuote, RawCandle, RestQuotePayload, TapeEntry, WsEnvelope } from "@/types";
 import { authStore, refreshSession } from "./auth";
+import { normalizePct } from "./money";
 import { createKeyedStore, createStore, type Store } from "./store";
 
 const raf = (fn: () => void) =>
@@ -196,7 +197,7 @@ function applyMarketBatch(batch: WsEnvelope[]): void {
         bid: d.bid_price as string | undefined,
         ask: d.ask_price as string | undefined,
         change: d.price_change as string | undefined,
-        changePct: d.change_percent as string | number | undefined,
+        changePct: normalizePct(d.change_percent as string | number | undefined),
         volume: d.volume as number | undefined,
         scenario: d.scenario as string | undefined,
         stale: Boolean(d.is_stale),
@@ -361,7 +362,7 @@ export async function seedQuotes(
         bid: q.bid_price ?? minorToDecimal(q.bid_price_minor ?? q.bid_minor),
         ask: q.ask_price ?? minorToDecimal(q.ask_price_minor ?? q.ask_minor),
         change: q.price_change ?? minorToDecimal(q.price_change_minor),
-        changePct: q.change_percent,
+        changePct: normalizePct(q.change_percent),
         volume: q.volume,
         scenario: q.scenario,
         stale: q.is_stale,

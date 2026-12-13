@@ -60,7 +60,8 @@ func (m *OrderBookManager) Apply(snap OrderBookSnapshot) (OrderBookSnapshot, boo
 		if snap.Sequence > 0 && cur.Sequence > 0 && snap.Sequence <= cur.Sequence {
 			return OrderBookSnapshot{}, false
 		}
-		if snap.Sequence == 0 && !snap.SimulationTime.After(cur.SimulationTime) {
+		if snap.Sequence == 0 && !snap.SimulationTime.After(cur.SimulationTime) &&
+			!clockWasReset(cur.SimulationTime, snap.SimulationTime) {
 			return OrderBookSnapshot{}, false
 		}
 	}

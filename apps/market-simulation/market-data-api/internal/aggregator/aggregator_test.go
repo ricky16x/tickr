@@ -107,3 +107,42 @@ func TestOrderBookManagerValidation(t *testing.T) {
 		t.Fatalf("expected valid synthetic book with forced IsSynthetic=true, got %+v ok=%v", snap, ok)
 	}
 }
+
+func TestAggregatorsRecoverAfterSimulationReset(t *testing.T) {
+	now := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC)
+	reset := time.Date(2026, 12, 1, 4, 0, 1, 0, time.UTC)
+
+	qa := NewQuoteAggregator(time.Minute)
+	qa.Apply(QuoteUpdate{InstrumentID: "I", PriceMinor: 100, TickSequence: 900, SimulationTime: now})
+	// Tick 1 was missed; tick 2 must still be accepted.
+	if _, ok := qa.Apply(QuoteUpdate{InstrumentID: "I", PriceMinor: 90, TickSequence: 2, SimulationTime: reset}); !ok {
+		t.Fatal("quote rejected after simulation reset")
+	}
+
+	mgr := NewOrderBookManager()
+	book := func(at time.Time) OrderBookSnapshot {
+		return OrderBookSnapshot{
+			InstrumentID: "I", SimulationTime: at,
+			Bids: []SyntheticBookLevel{{PriceMinor: 99, Quantity: 1}},
+			Asks: []SyntheticBookLevel{{PriceMinor: 101, Quantity: 1}},
+		}
+	}
+	mgr.Apply(book(now))
+	if _, ok := mgr.Apply(book(now.Add(-time.Second))); ok {
+		t.Fatal("slightly late book must still be rejected")
+	}
+	if _, ok := mgr.Apply(book(reset)); !ok {
+		t.Fatal("order book rejected after simulation reset")
+	}
+}
+
+func TestCandleEndMatchesUTCBuckets(t *testing.T) {
+	open := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	if end, err := CandleEnd(open, "1h"); err != nil || !end.Equal(open.Add(time.Hour)) {
+		t.Fatalf("1h end = %v err=%v", end, err)
+	}
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if end, err := CandleEnd(day, "1d"); err != nil || !end.Equal(day.AddDate(0, 0, 1)) {
+		t.Fatalf("1d end = %v err=%v", end, err)
+	}
+}

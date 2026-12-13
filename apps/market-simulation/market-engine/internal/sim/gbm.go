@@ -91,7 +91,9 @@ func (s *instrumentState) stepPriceLocked(dtSeconds float64, scen ScenarioParams
 	logReturn := (baseMu-0.5*baseSigma*baseSigma)*dt + baseSigma*math.Sqrt(dt)*z
 
 	if s.pendingShockBPS != 0 {
-		logReturn += float64(s.pendingShockBPS) / 10000.0
+		// Convert the simple return to log space: adding -0.50 directly would only drop the price 39%.
+		simpleReturn := math.Max(float64(s.pendingShockBPS)/10000.0, -0.95)
+		logReturn += math.Log1p(simpleReturn)
 		s.pendingShockBPS = 0
 		s.shockDecayTicks = 6
 	}

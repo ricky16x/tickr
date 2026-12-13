@@ -147,6 +147,14 @@ func CandleWindow(simTime time.Time, timezone, interval string) (time.Time, time
 	}
 }
 
+// CandleEnd returns the exclusive end of a candle produced by market-engine, whose buckets are
+// UTC-aligned. Re-deriving the window in the exchange timezone would misplace 1h candles for
+// half-hour offsets (IST) and every 1d candle.
+func CandleEnd(openTime time.Time, interval string) (time.Time, error) {
+	_, end, err := CandleWindow(openTime, "UTC", interval)
+	return end, err
+}
+
 // ReconstructFromTicks deterministically rebuilds OHLCV candles from persisted historical ticks.
 func ReconstructFromTicks(ticks []QuoteUpdate, timezone, interval string) ([]CandleBar, error) {
 	if len(ticks) == 0 {

@@ -1066,22 +1066,17 @@ func loadPositionForUpdateTx(ctx context.Context, tx pgx.Tx, acctID, instID stri
 }
 
 func loadOrInitPositionForUpdateTx(ctx context.Context, tx pgx.Tx, leg TradeLeg) (domain.Position, error) {
-	p, err := loadPositionForUpdateTx(ctx, tx, leg.AccountID, leg.InstrumentID)
-	if err == nil {
-		return p, nil
+	// FOR UPDATE locks nothing when the row does not exist yet, so two concurrent first fills would
+	// both start from zero and the later upsert would erase the earlier one. Create the row first.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO positions (account_id, user_id, instrument_id, exchange_id, symbol, currency)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (account_id, instrument_id) DO NOTHING`,
+		leg.AccountID, leg.UserID, leg.InstrumentID, leg.ExchangeID, leg.Symbol, leg.Currency,
+	); err != nil {
+		return domain.Position{}, err
 	}
-	var appErr *apperrors.AppError
-	if !errors.As(err, &appErr) || appErr.Code != apperrors.CodeNotFound {
-		return p, err
-	}
-	return domain.Position{
-		AccountID:    leg.AccountID,
-		UserID:       leg.UserID,
-		InstrumentID: leg.InstrumentID,
-		ExchangeID:   leg.ExchangeID,
-		Symbol:       leg.Symbol,
-		Currency:     leg.Currency,
-	}, nil
+	return loadPositionForUpdateTx(ctx, tx, leg.AccountID, leg.InstrumentID)
 }
 
 func upsertPositionTx(ctx context.Context, tx pgx.Tx, p domain.Position) error {
@@ -1196,8 +1191,9 @@ func insertPortfolioOutboxTx(ctx context.Context, tx pgx.Tx, topic, partKey, eve
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO portfolio_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW())`,
+		INSERT INTO portfolio_outbox (id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at, created_at)
+		-- clock_timestamp(), not NOW(): rows of one transaction must keep their emission order for the FIFO relay.
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW(), clock_timestamp())`,
 		uuid.NewString(), env.EventID, topic, partKey, env.EventType, env.AggregateID, raw,
 	)
 	return err

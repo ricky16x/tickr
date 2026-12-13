@@ -291,7 +291,8 @@ func (h *Hub) RelayFromMarketStream(ctx context.Context, client marketv1.MarketD
 	if client == nil {
 		return
 	}
-	backoff := 250 * time.Millisecond
+	const minBackoff = 250 * time.Millisecond
+	backoff := minBackoff
 	for {
 		if ctx.Err() != nil {
 			return
@@ -299,27 +300,28 @@ func (h *Hub) RelayFromMarketStream(ctx context.Context, client marketv1.MarketD
 		stream, err := client.StreamQuotes(ctx, &marketv1.StreamQuotesRequest{})
 		if err != nil {
 			h.log.Warn("market stream connect failed; retrying", "error", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
+		} else {
+			for {
+				msg, err := stream.Recv()
+				if err != nil {
+					if err != io.EOF && ctx.Err() == nil {
+						h.log.Warn("market stream interrupted; reconnecting", "error", err)
+					}
+					break
+				}
+				// Opening a stream succeeds even if the server rejects it, so only data proves health.
+				backoff = minBackoff
+				h.Broadcast(convertProtoStreamEvent(msg))
 			}
-			if backoff < 5*time.Second {
-				backoff *= 2
-			}
-			continue
 		}
 
-		backoff = 250 * time.Millisecond
-		for {
-			msg, err := stream.Recv()
-			if err != nil {
-				if err != io.EOF && ctx.Err() == nil {
-					h.log.Warn("market stream interrupted; reconnecting", "error", err)
-				}
-				break
-			}
-			h.Broadcast(convertProtoStreamEvent(msg))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 5*time.Second {
+			backoff *= 2
 		}
 	}
 }

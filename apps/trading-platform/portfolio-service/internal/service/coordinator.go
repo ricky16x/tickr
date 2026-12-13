@@ -141,8 +141,13 @@ func (c *Coordinator) HandleKafkaEvent(ctx context.Context, topic, _ string, env
 			Symbol         string `json:"symbol"`
 			InstrumentID   string `json:"instrument_id"`
 			LastPriceMinor int64  `json:"last_price_minor"`
+			PriceMinor     int64  `json:"price_minor"` // field actually emitted by market-engine ticks
 		}
-		if err := json.Unmarshal(env.Payload, &q); err == nil && q.LastPriceMinor > 0 {
+		err := json.Unmarshal(env.Payload, &q)
+		if q.LastPriceMinor <= 0 {
+			q.LastPriceMinor = q.PriceMinor
+		}
+		if err == nil && q.LastPriceMinor > 0 {
 			instID := q.InstrumentID
 			if instID == "" && q.ExchangeID != "" && q.Symbol != "" {
 				instID = q.ExchangeID + ":" + q.Symbol

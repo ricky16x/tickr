@@ -22,9 +22,23 @@ const actorIDKey ctxKey = "admin_actor_id"
 
 // Claims represents verified JWT claims.
 type Claims struct {
-	Sub  string `json:"sub"`
-	Role string `json:"role"`
-	Exp  int64  `json:"exp"`
+	Sub   string   `json:"sub"`
+	Role  string   `json:"role"`
+	Roles []string `json:"roles,omitempty"` // claim issued by user-service access tokens
+	Exp   int64    `json:"exp"`
+}
+
+// IsAdmin reports whether either role claim grants administrator access.
+func (c Claims) IsAdmin() bool {
+	if strings.EqualFold(c.Role, "admin") {
+		return true
+	}
+	for _, r := range c.Roles {
+		if strings.EqualFold(strings.TrimSpace(r), "admin") {
+			return true
+		}
+	}
+	return false
 }
 
 // Config holds authentication verification secrets (injected via environment variables).
@@ -172,7 +186,7 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 				writeAuthErr(w, http.StatusUnauthorized, err.Error())
 				return
 			}
-			if !strings.EqualFold(claims.Role, "admin") {
+			if !claims.IsAdmin() {
 				writeAuthErr(w, http.StatusForbidden, "administrator role required")
 				return
 			}

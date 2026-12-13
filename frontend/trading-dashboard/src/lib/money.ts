@@ -98,6 +98,13 @@ export function pctChange(fromMinor: bigint | number | string, toMinor: bigint |
   return Number(bps) / 100;
 }
 
+/** Backend percent strings carry a "%" suffix ("1.25%"); strip it so the value is numeric. */
+export function normalizePct(v: string | number | null | undefined): string | undefined {
+  if (v === null || v === undefined) return undefined;
+  const s = String(v).trim().replace(/%$/, "");
+  return s === "" ? undefined : s;
+}
+
 export const CURRENCY_SYMBOL: Record<string, string> = { INR: "₹", USD: "$" };
 
 /** Safe BigInt conversion for sort callbacks when minor-unit fields are missing/null. */

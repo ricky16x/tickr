@@ -329,7 +329,6 @@ func (s *PostgresRedisStore) GetCandles(ctx context.Context, q service.HistoryQu
 	}
 	defer rows.Close()
 
-	tz := timezoneForExchange(inst.ExchangeID)
 	out := make([]service.CandleDTO, 0)
 	for rows.Next() {
 		var c service.CandleDTO
@@ -340,7 +339,7 @@ func (s *PostgresRedisStore) GetCandles(ctx context.Context, q service.HistoryQu
 		if err := rows.Scan(&c.OpenTime, &c.OpenMinor, &c.HighMinor, &c.LowMinor, &c.CloseMinor, &c.Volume, &c.TickCount); err != nil {
 			return nil, err
 		}
-		if _, endAt, err := aggregator.CandleWindow(c.OpenTime, tz, interval); err == nil {
+		if endAt, err := aggregator.CandleEnd(c.OpenTime, interval); err == nil {
 			c.EndTime = endAt
 		}
 		c.Open = service.FormatMinor(c.OpenMinor)
@@ -544,17 +543,6 @@ func formatPct(diff, base int64) string {
 		return "0.00%"
 	}
 	return fmt.Sprintf("%.2f%%", (float64(diff)/float64(base))*100.0)
-}
-
-func timezoneForExchange(exchangeID string) string {
-	switch exchangeID {
-	case "NSE-SIM":
-		return "Asia/Kolkata"
-	case "US-SIM":
-		return "America/New_York"
-	default:
-		return "UTC"
-	}
 }
 
 func clampLimit(v, def, max int) int {

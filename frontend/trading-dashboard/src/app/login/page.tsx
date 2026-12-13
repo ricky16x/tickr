@@ -74,9 +74,9 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-dvh items-center justify-center p-4">
-      <form onSubmit={submit} noValidate className="pane w-[min(360px,100%)] gap-3 p-4">
+      <form onSubmit={submit} noValidate className="pane w-[min(380px,100%)] gap-4 p-6">
         <div>
-          <div className="font-semibold tracking-[0.18em]">TICKR</div>
+          <h1 className="text-lg font-semibold">TICKR</h1>
           <div className="text-fg-faint">Simulated markets · paper trading</div>
         </div>
         {field("email", "Email", "email", { autoComplete: "email", autoFocus: true })}
@@ -87,7 +87,7 @@ export default function LoginPage() {
             {formError}
           </p>
         )}
-        <button className="btn btn-primary !h-8" disabled={busy} type="submit">
+        <button className="btn btn-primary h-9" disabled={busy} type="submit">
           {busy ? "Working…" : mode === "login" ? "Sign in" : "Create account"}
         </button>
         <button

@@ -3,25 +3,25 @@ import { useEffect, useRef } from "react";
 
 export const CHART_THEME = {
   layout: {
-    background: { color: "#10141b" },
-    textColor: "#8591a3",
+    background: { color: "#111114" },
+    textColor: "#a1a1aa",
     fontFamily: "ui-monospace, Menlo, monospace",
     fontSize: 11,
-    panes: { separatorColor: "#1e2631" },
+    panes: { separatorColor: "#27272a" },
   },
-  grid: { vertLines: { color: "#141a22" }, horzLines: { color: "#141a22" } },
-  rightPriceScale: { borderColor: "#1e2631", minimumWidth: 64 },
-  timeScale: { borderColor: "#1e2631", timeVisible: true, secondsVisible: false },
+  grid: { vertLines: { color: "#1c1c20" }, horzLines: { color: "#1c1c20" } },
+  rightPriceScale: { borderColor: "#27272a", minimumWidth: 64 },
+  timeScale: { borderColor: "#27272a", timeVisible: true, secondsVisible: false },
   crosshair: { mode: 0 },
 };
 
 export const COLORS = {
-  up: "#2db57a",
-  down: "#e5534b",
-  accent: "#5b8def",
-  warn: "#d9a441",
+  up: "#34d399",
+  down: "#f87171",
+  accent: "#60a5fa",
+  warn: "#fbbf24",
   violet: "#a78bfa",
-  grey: "#8591a3",
+  grey: "#a1a1aa",
   ma: "#38bdf8",
 };
 
@@ -127,14 +127,14 @@ export function ComparisonChart({
       ctx.font = "11px ui-monospace, Menlo, monospace";
       metrics.forEach((m, mi) => {
         const x0 = mi * colW;
-        ctx.fillStyle = "#8591a3";
+        ctx.fillStyle = "#a1a1aa";
         ctx.textAlign = "left";
         ctx.fillText(m.label, x0 + 6, 12);
         const vals = entries.map((e) => Number(e[m.key]) || 0);
         const maxAbs = Math.max(...vals.map(Math.abs), 1e-9);
         const mid = x0 + colW * (vals.some((v) => v < 0) ? 0.5 : 0.08);
         const span = (vals.some((v) => v < 0) ? colW * 0.42 : colW * 0.7) - 8;
-        ctx.strokeStyle = "#1e2631";
+        ctx.strokeStyle = "#27272a";
         ctx.beginPath();
         ctx.moveTo(mid + 0.5, 18);
         ctx.lineTo(mid + 0.5, h);
@@ -145,7 +145,7 @@ export function ComparisonChart({
           const good = m.higherIsBetter ? v >= 0 : v <= 0;
           ctx.fillStyle = m.neutral ? COLORS.accent : good ? COLORS.up : COLORS.down;
           ctx.fillRect(v >= 0 ? mid : mid - len, y, Math.max(len, 1), rowH * 0.6);
-          ctx.fillStyle = "#d7dee8";
+          ctx.fillStyle = "#f4f4f5";
           ctx.textAlign = v >= 0 ? "left" : "right";
           ctx.fillText(v.toFixed(2), v >= 0 ? mid + len + 4 : mid - len - 4, y + rowH * 0.45);
         });

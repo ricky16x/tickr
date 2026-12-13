@@ -46,7 +46,9 @@ double compute_annualized_return_pct(std::span<const double> equity_curve, doubl
   }
   const double total_factor = equity_curve.back() / equity_curve.front();
   const double num_periods = static_cast<double>(equity_curve.size() - 1);
-  return (std::pow(total_factor, periods_per_year / num_periods) - 1.0) * 100.0;
+  // Compounding a short intraday sample over a year can overflow; cap it so the result stays displayable.
+  constexpr double kMaxAnnualizedPct = 1e6;
+  return std::min((std::pow(total_factor, periods_per_year / num_periods) - 1.0) * 100.0, kMaxAnnualizedPct);
 }
 
 double compute_max_drawdown_pct(std::span<const double> equity_curve) noexcept {

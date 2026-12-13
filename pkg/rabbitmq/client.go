@@ -32,12 +32,14 @@ type PublishOptions struct {
 	Headers    map[string]any
 }
 
-// Publisher publishes persistent event envelopes with publisher confirms enabled.
+// Publisher publishes persistent event envelopes with publisher confirms enabled,
+// transparently redialing when the broker connection or channel was lost.
 type Publisher struct {
+	url            string
 	conn           *amqp.Connection
 	ch             *amqp.Channel
-	confirms       <-chan amqp.Confirmation
 	confirmTimeout time.Duration
+	closed         bool
 	mu             sync.Mutex
 }
 
@@ -46,31 +48,37 @@ func NewPublisher(cfg Config) (*Publisher, error) {
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("rabbitmq URL is required")
 	}
-	conn, err := amqp.Dial(cfg.URL)
-	if err != nil {
-		return nil, fmt.Errorf("dial rabbitmq: %w", err)
-	}
-	ch, err := conn.Channel()
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("open rabbitmq channel: %w", err)
-	}
-	if err := ch.Confirm(false); err != nil {
-		_ = ch.Close()
-		_ = conn.Close()
-		return nil, fmt.Errorf("enable publisher confirms: %w", err)
-	}
-	confirms := ch.NotifyPublish(make(chan amqp.Confirmation, 1))
 	timeout := cfg.ConfirmTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &Publisher{
-		conn:           conn,
-		ch:             ch,
-		confirms:       confirms,
-		confirmTimeout: timeout,
-	}, nil
+	p := &Publisher{url: cfg.URL, confirmTimeout: timeout}
+	if err := p.connectLocked(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *Publisher) connectLocked() error {
+	if p.conn != nil {
+		_ = p.conn.Close()
+	}
+	p.conn, p.ch = nil, nil
+	conn, err := amqp.Dial(p.url)
+	if err != nil {
+		return fmt.Errorf("dial rabbitmq: %w", err)
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("open rabbitmq channel: %w", err)
+	}
+	if err := ch.Confirm(false); err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("enable publisher confirms: %w", err)
+	}
+	p.conn, p.ch = conn, ch
+	return nil
 }
 
 // Publish sends a persistent JSON envelope and waits for broker confirmation.
@@ -80,6 +88,9 @@ func (p *Publisher) Publish(ctx context.Context, exchange, routingKey string, en
 
 // PublishWithOptions sends a persistent JSON envelope with optional TTL and headers, awaiting broker confirmation.
 func (p *Publisher) PublishWithOptions(ctx context.Context, exchange, routingKey string, env events.Envelope, opts PublishOptions) error {
+	if p == nil {
+		return fmt.Errorf("rabbitmq publisher is nil")
+	}
 	raw, err := env.Marshal()
 	if err != nil {
 		return fmt.Errorf("marshal envelope: %w", err)
@@ -102,31 +113,44 @@ func (p *Publisher) PublishWithOptions(ctx context.Context, exchange, routingKey
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if err := p.ch.PublishWithContext(ctx, exchange, routingKey, false, false, pub); err != nil {
+	if p.closed {
+		return fmt.Errorf("rabbitmq publisher is closed")
+	}
+	if p.ch == nil || p.ch.IsClosed() || p.conn.IsClosed() {
+		if err := p.connectLocked(); err != nil {
+			return err
+		}
+	}
+
+	// The deferred confirmation is tied to this message's delivery tag, so a confirm arriving after
+	// a timeout can never be mistaken for the next message's.
+	confirm, err := p.ch.PublishWithDeferredConfirmWithContext(ctx, exchange, routingKey, false, false, pub)
+	if err != nil {
 		return fmt.Errorf("publish rabbitmq message: %w", err)
 	}
-
-	timer := time.NewTimer(p.confirmTimeout)
-	defer timer.Stop()
-
-	select {
-	case conf, ok := <-p.confirms:
-		if !ok {
-			return fmt.Errorf("rabbitmq confirm channel closed")
+	waitCtx, cancel := context.WithTimeout(ctx, p.confirmTimeout)
+	defer cancel()
+	acked, err := confirm.WaitContext(waitCtx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		if !conf.Ack {
-			return fmt.Errorf("rabbitmq broker nacked published message")
-		}
-		return nil
-	case <-timer.C:
 		return fmt.Errorf("timed out waiting for rabbitmq publisher confirm")
-	case <-ctx.Done():
-		return ctx.Err()
 	}
+	if !acked {
+		return fmt.Errorf("rabbitmq broker nacked published message")
+	}
+	return nil
 }
 
 // Close closes the publisher channel and connection.
 func (p *Publisher) Close() error {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
 	var firstErr error
 	if p.ch != nil {
 		firstErr = p.ch.Close()
@@ -145,6 +169,8 @@ type DeliveryHandler func(ctx context.Context, env events.Envelope) error
 
 // WorkerPool consumes a durable queue with manual acknowledgements and bounded worker concurrency.
 type WorkerPool struct {
+	url           string
+	prefetch      int
 	conn          *amqp.Connection
 	ch            *amqp.Channel
 	queue         string
@@ -182,39 +208,80 @@ func NewWorkerPool(cfg Config, queue string, workers int, log *slog.Logger) (*Wo
 		log = slog.Default()
 	}
 
-	conn, err := amqp.Dial(cfg.URL)
-	if err != nil {
-		return nil, fmt.Errorf("dial rabbitmq: %w", err)
-	}
-	ch, err := conn.Channel()
-	if err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("open rabbitmq channel: %w", err)
-	}
-	if err := ch.Qos(prefetch, 0, false); err != nil {
-		_ = ch.Close()
-		_ = conn.Close()
-		return nil, fmt.Errorf("set rabbitmq QoS: %w", err)
-	}
-
-	return &WorkerPool{
-		conn:          conn,
-		ch:            ch,
+	w := &WorkerPool{
+		url:           cfg.URL,
+		prefetch:      prefetch,
 		queue:         queue,
 		workers:       workers,
 		retryAttempts: retryAttempts,
 		retryBackoff:  retryBackoff,
 		onDeadLetter:  cfg.OnDeadLetter,
 		log:           log,
-	}, nil
+	}
+	if err := w.connect(); err != nil {
+		return nil, err
+	}
+	return w, nil
 }
 
-// Run consumes messages from the queue using manual acks until ctx is cancelled.
+func (w *WorkerPool) connect() error {
+	conn, err := amqp.Dial(w.url)
+	if err != nil {
+		return fmt.Errorf("dial rabbitmq: %w", err)
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("open rabbitmq channel: %w", err)
+	}
+	if err := ch.Qos(w.prefetch, 0, false); err != nil {
+		_ = conn.Close()
+		return fmt.Errorf("set rabbitmq QoS: %w", err)
+	}
+	w.conn, w.ch = conn, ch
+	return nil
+}
+
+// Run consumes messages from the queue using manual acks until ctx is cancelled,
+// reconnecting with backoff whenever the broker drops the connection or channel.
 func (w *WorkerPool) Run(ctx context.Context, handler DeliveryHandler) error {
 	if handler == nil {
 		return fmt.Errorf("rabbitmq handler must not be nil")
 	}
 
+	if err := w.consume(ctx, handler); err != nil {
+		_ = w.conn.Close()
+		return err
+	}
+	const minBackoff, maxBackoff = 500 * time.Millisecond, 15 * time.Second
+	backoff := minBackoff
+	for ctx.Err() == nil {
+		w.log.Warn("rabbitmq consumer disconnected; reconnecting", "queue", w.queue, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, maxBackoff)
+		if err := w.connect(); err != nil {
+			w.log.Warn("rabbitmq reconnect failed", "queue", w.queue, "error", err)
+			continue
+		}
+		started := time.Now()
+		if err := w.consume(ctx, handler); err != nil {
+			_ = w.conn.Close()
+			w.log.Warn("rabbitmq consume failed", "queue", w.queue, "error", err)
+			continue
+		}
+		if time.Since(started) > maxBackoff {
+			backoff = minBackoff
+		}
+	}
+	return nil
+}
+
+// consume processes deliveries on the current channel until it closes or ctx is cancelled.
+func (w *WorkerPool) consume(ctx context.Context, handler DeliveryHandler) error {
 	deliveries, err := w.ch.Consume(w.queue, "", false, false, false, false, nil)
 	if err != nil {
 		return fmt.Errorf("consume queue %s: %w", w.queue, err)

@@ -154,9 +154,10 @@ func (s *PostgresStore) PersistCommandResult(
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO matching_outbox (
-					id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at
+					id, event_id, topic, partition_key, event_type, aggregate_id, payload, status, next_attempt_at, created_at
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW())`,
+				-- clock_timestamp(), not NOW(): rows of one transaction must keep their emission order for the FIFO relay.
+				VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', NOW(), clock_timestamp())`,
 				uuid.NewString(), env.EventID, topic, ev.InstrumentID, env.EventType, env.AggregateID, rawEnv,
 			); err != nil {
 				return fmt.Errorf("insert matching_outbox: %w", err)

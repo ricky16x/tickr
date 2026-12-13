@@ -56,7 +56,6 @@ type Processor struct {
 	dlqProd    *kafka.Producer
 	metrics    *metrics.Registry
 	log        *slog.Logger
-	timezones  map[string]string
 	cfg        Config
 }
 
@@ -96,11 +95,7 @@ func NewProcessor(
 		dlqProd:     dlqProd,
 		metrics:     reg,
 		log:         log,
-		timezones: map[string]string{
-			"NSE-SIM": "Asia/Kolkata",
-			"US-SIM":  "America/New_York",
-		},
-		cfg: cfg,
+		cfg:         cfg,
 	}
 }
 
@@ -285,8 +280,7 @@ func (p *Processor) processOnce(ctx context.Context, topic string, env events.En
 			return fmt.Errorf("decode candle payload: %w", err)
 		}
 		instID := fmt.Sprintf("%s:%s", payload.ExchangeID, payload.Symbol)
-		tz := p.timezones[payload.ExchangeID]
-		_, endAt, err := aggregator.CandleWindow(payload.OpenTime, tz, payload.Interval)
+		endAt, err := aggregator.CandleEnd(payload.OpenTime, payload.Interval)
 		if err != nil {
 			return err
 		}

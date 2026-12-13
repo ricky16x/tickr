@@ -22,19 +22,19 @@ export default function MarketsPage() {
       (!needle || i.symbol.includes(needle) || i.name?.toUpperCase().includes(needle)),
   );
   return (
-    <div className="flex min-h-full flex-col gap-px bg-line">
-      <div className="flex flex-wrap items-center gap-2 bg-surface px-2 py-1">
+    <div className="flex min-h-full flex-col gap-3 p-3">
+      <div className="toolbar">
         <Seg label="Exchange" options={exchanges} value={ex} onChange={setEx} />
-        <label className="lbl !mb-0" htmlFor="mk-sector">
+        <label className="lbl mb-0" htmlFor="mk-sector">
           Sector
         </label>
-        <select id="mk-sector" className="field !w-40" value={sector} onChange={(e) => setSector(e.target.value)}>
+        <select id="mk-sector" className="field w-40" value={sector} onChange={(e) => setSector(e.target.value)}>
           {sectors.map((s) => (
             <option key={s}>{s}</option>
           ))}
         </select>
         <input
-          className="field !w-52"
+          className="field w-52"
           placeholder="Filter symbol or name"
           aria-label="Filter instruments"
           value={text}

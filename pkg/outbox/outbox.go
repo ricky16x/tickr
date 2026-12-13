@@ -272,8 +272,16 @@ func (r *Relay) Run(ctx context.Context, producer *kafka.Producer, interval time
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := r.PublishPending(ctx, producer, r.cfg.BatchSize); err != nil && ctx.Err() == nil {
-				log.Warn("outbox relay error", "table", r.cfg.Table, "error", err)
+			// Each pass publishes at most one row per partition key, so drain until idle instead of
+			// capping every key at one event per interval.
+			for ctx.Err() == nil {
+				n, err := r.PublishPending(ctx, producer, r.cfg.BatchSize)
+				if err != nil && ctx.Err() == nil {
+					log.Warn("outbox relay error", "table", r.cfg.Table, "error", err)
+				}
+				if err != nil || n == 0 {
+					break
+				}
 			}
 		}
 	}

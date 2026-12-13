@@ -101,6 +101,26 @@ void validate_market_param(const std::string& val, const char* field, bool allow
   }
 }
 
+// Bars per trading year for a candle interval, on the 252-day / 6.5-hour year market-engine simulates.
+// Without an interval the series is assumed to be daily.
+double default_periods_per_year(const Json::Value& req) {
+  constexpr double kDays = 252.0;
+  constexpr double kMinutes = kDays * 6.5 * 60.0;
+  const bool uses_candles = req.isMember("symbol") && !req.isMember("prices") && !req.isMember("equity_curve") &&
+                            !req.isMember("periodic_returns");
+  if (!req.isMember("interval")) {
+    // resolve_candles fetches 1m bars when the caller names a symbol but no interval.
+    return uses_candles && !req.isMember("candles") ? kMinutes : kDays;
+  }
+  const std::string interval = req["interval"].isString() ? req["interval"].asString() : "";
+  if (interval == "1m") return kMinutes;
+  if (interval == "5m") return kMinutes / 5.0;
+  if (interval == "15m") return kMinutes / 15.0;
+  if (interval == "30m") return kMinutes / 30.0;
+  if (interval == "1h") return kMinutes / 60.0;
+  return kDays;
+}
+
 tickr::backtesting::StrategyConfig parse_strategy_config(const Json::Value& req) {
   tickr::backtesting::StrategyConfig cfg;
   if (req.isMember("strategy_id") && req["strategy_id"].isString() && !req["strategy_id"].asString().empty()) {
@@ -365,7 +385,7 @@ Json::Value AnalyticsCoordinator::compute_risk_metrics(const Json::Value& req) {
   }
 
   const double risk_free = parse_double_or(req, "risk_free_rate_annual", 0.0);
-  const double periods_per_year = parse_double_or(req, "periods_per_year", 252.0);
+  const double periods_per_year = parse_double_or(req, "periods_per_year", default_periods_per_year(req));
   const double confidence = parse_double_or(req, "confidence_level", 0.95);
 
   try {
@@ -410,7 +430,7 @@ Json::Value AnalyticsCoordinator::analyze_regime(const Json::Value& req) {
   if (prices.size() < 2) {
     throw AnalyticsValidationError("at least 2 prices required for regime analysis");
   }
-  const double periods_per_year = parse_double_or(req, "periods_per_year", 252.0);
+  const double periods_per_year = parse_double_or(req, "periods_per_year", default_periods_per_year(req));
   const auto r = tickr::risk::analyze_trend_and_regime(prices, periods_per_year);
 
   Json::Value out(Json::objectValue);
@@ -489,7 +509,7 @@ Json::Value AnalyticsCoordinator::run_backtest(const std::string& owner_id, cons
       (req.isMember("run_id") && req["run_id"].isString() && !req["run_id"].asString().empty())
           ? req["run_id"].asString()
           : generate_id("run");
-  const double periods_per_year = parse_double_or(req, "periods_per_year", 252.0);
+  const double periods_per_year = parse_double_or(req, "periods_per_year", default_periods_per_year(req));
 
   tickr::backtesting::BacktestResult res;
   try {

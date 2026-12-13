@@ -337,7 +337,7 @@ func TestSettlementIdempotencyFailureRetrySurplusReleaseAndHTTPAuth(t *testing.T
 
 	// 4. Verify live market quote updates + HTTP JWT summary serialization
 	qEnv, _ := events.NewEnvelope("quote.updated", "v1", "NSE-SIM:ITC", "c1", "", "market-engine", map[string]any{
-		"instrument_id": "NSE-SIM:ITC", "last_price_minor": int64(11000),
+		"instrument_id": "NSE-SIM:ITC", "price_minor": int64(11000), // payload shape emitted by market-engine
 	})
 	if err := coord.HandleKafkaEvent(context.Background(), "market.quotes.updated", "NSE-SIM:ITC", qEnv); err != nil {
 		t.Fatalf("HandleKafkaEvent quote: %v", err)

@@ -64,7 +64,7 @@ export default function OrdersTable({
         TERMINAL.has(o.status) ? null : (
           <button
             type="button"
-            className="btn !px-2"
+            className="btn btn-sm"
             disabled={!!busy[o.order_id]}
             onClick={(e) => void cancel(o, e)}
             aria-label={`Cancel ${o.side} ${o.quantity} ${o.symbol}${o.limit_price ? ` at ${o.limit_price}` : ""}, order ${String(o.order_id).slice(0, 8)}`}

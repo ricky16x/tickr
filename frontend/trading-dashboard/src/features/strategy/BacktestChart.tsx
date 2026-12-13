@@ -35,8 +35,8 @@ export default function BacktestChart({ curve }: { curve: EquityCurvePoint[] }) 
         lib.AreaSeries,
         {
           lineColor: COLORS.down,
-          topColor: "#e5534b10",
-          bottomColor: "#e5534b44",
+          topColor: "#f8717110",
+          bottomColor: "#f8717144",
           lineWidth: 1,
           priceLineVisible: false,
           priceFormat: { type: "custom", formatter: (v: number) => `${v.toFixed(2)}%` },

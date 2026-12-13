@@ -141,6 +141,30 @@ func run() int {
 		}
 	})
 
+	// instrument-service writes admin changes (halts, volatility, tick size) to PostgreSQL only,
+	// so poll them into the running engine instead of waiting for a restart.
+	pumpWG.Go(func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-rootCtx.Done():
+				return
+			case <-ticker.C:
+				specs, err := st.LoadInstrumentSpecs(rootCtx)
+				if err != nil {
+					if rootCtx.Err() == nil {
+						log.Warn("failed refreshing instrument configuration", "error", err)
+					}
+					continue
+				}
+				for _, spec := range specs {
+					engine.UpdateInstrument(spec)
+				}
+			}
+		}
+	})
+
 	if persisted.Status == sim.StatusRunning {
 		log.Info("recovering previously running simulation", "tick_sequence", persisted.Config.TickSequence)
 		engine.Start(rootCtx)

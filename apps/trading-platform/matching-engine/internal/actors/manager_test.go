@@ -331,3 +331,111 @@ func TestActorExportSnapshotsShutdownRaceAndIdleTickCheckpoint(t *testing.T) {
 	wg.Go(func() { _ = mgr.ExportSnapshots() })
 	wg.Wait()
 }
+
+// switchablePersister simulates a database whose commit and lookup availability change over time.
+type switchablePersister struct {
+	mu         sync.Mutex
+	persistErr error
+	lookupErr  error
+	committed  map[string]matching.CommandResult
+}
+
+func (p *switchablePersister) set(persistErr, lookupErr error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.persistErr, p.lookupErr = persistErr, lookupErr
+}
+
+func (p *switchablePersister) PersistCommandResult(_ context.Context, cmd matching.Command, res matching.CommandResult, _ *matching.EngineSnapshot) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.persistErr != nil {
+		return p.persistErr
+	}
+	p.committed[cmd.CommandID] = res
+	return nil
+}
+
+func (p *switchablePersister) LookupCommandResult(_ context.Context, id string) (matching.CommandResult, bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lookupErr != nil {
+		return matching.CommandResult{}, false, p.lookupErr
+	}
+	res, ok := p.committed[id]
+	return res, ok, nil
+}
+
+func limitBuy(id string) matching.Command {
+	return matching.Command{
+		CommandID: "cmd-" + id, Type: matching.CmdSubmit, InstrumentID: "NSE-SIM:TCS", OrderID: id,
+		Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 5, PriceMinor: 350000,
+	}
+}
+
+func TestActorResolvesUnknownOutcomeBeforeApplyingNewCommands(t *testing.T) {
+	p := &switchablePersister{committed: map[string]matching.CommandResult{}}
+	mgr := actors.NewManager(context.Background(), actors.Config{QueueSize: 4, Persister: p})
+	defer mgr.Close()
+
+	dbDown := errors.New("db down")
+	p.set(dbDown, dbDown)
+	if _, err := mgr.Dispatch(context.Background(), limitBuy("ghost")); err == nil {
+		t.Fatal("expected unknown outcome error")
+	}
+	// A retry while the outcome is still unknown must not report the uncommitted result as success.
+	if res, err := mgr.Dispatch(context.Background(), limitBuy("ghost")); err == nil {
+		t.Fatalf("uncommitted command acknowledged: %+v", res)
+	}
+
+	p.set(nil, nil)
+	res, err := mgr.Dispatch(context.Background(), limitBuy("live"))
+	if err != nil || res.SequenceNumber != 1 {
+		t.Fatalf("expected ghost rolled back and seq=1, got res=%+v err=%v", res, err)
+	}
+	depth, _, _ := mgr.Depth(context.Background(), "NSE-SIM:TCS", 5)
+	if len(depth.Bids) != 1 || depth.Bids[0].UserQuantity != 5 {
+		t.Fatalf("ghost order still in book: %+v", depth)
+	}
+}
+
+func TestShutdownSnapshotExcludesUncommittedCommandAndLookupReportsInflight(t *testing.T) {
+	started := make(chan struct{})
+	p := &hangingPersister{started: started}
+	mgr := actors.NewManager(context.Background(), actors.Config{QueueSize: 4, Persister: p})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := mgr.Dispatch(context.Background(), limitBuy("ghost"))
+		done <- err
+	}()
+	<-started
+
+	// Still executing: "not found" would make order-service reject an order that may yet trade.
+	if _, found, err := mgr.LookupCommandResult(context.Background(), "cmd-ghost"); err == nil || found {
+		t.Fatalf("expected in-flight command to be reported as unknown, found=%v err=%v", found, err)
+	}
+
+	mgr.Close()
+	if err := <-done; !errors.Is(err, actors.ErrManagerClosed) {
+		t.Fatalf("expected ErrManagerClosed, got %v", err)
+	}
+	if snaps := mgr.ExportSnapshots(); len(snaps) != 0 {
+		t.Fatalf("uncommitted state leaked into shutdown snapshot: %+v", snaps)
+	}
+	if _, found, err := mgr.LookupCommandResult(context.Background(), "cmd-ghost"); err != nil || found {
+		t.Fatalf("expected finished command lookup to be definitive, found=%v err=%v", found, err)
+	}
+}
+
+type hangingPersister struct{ started chan struct{} }
+
+func (p *hangingPersister) PersistCommandResult(ctx context.Context, _ matching.Command, _ matching.CommandResult, _ *matching.EngineSnapshot) error {
+	close(p.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (p *hangingPersister) LookupCommandResult(context.Context, string) (matching.CommandResult, bool, error) {
+	return matching.CommandResult{}, false, nil
+}

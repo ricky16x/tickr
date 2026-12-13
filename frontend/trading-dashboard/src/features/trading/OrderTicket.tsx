@@ -151,15 +151,15 @@ export default function OrderTicket({
   };
 
   return (
-    <form id="order-ticket" onSubmit={submit} noValidate className="flex flex-col gap-2 p-2" aria-label="Order ticket">
+    <form id="order-ticket" onSubmit={submit} noValidate className="flex flex-col gap-3 p-3" aria-label="Order ticket">
       <div
         role="status"
         aria-live="polite"
-        className={toast ? `border px-2 py-1.5 text-[12px] ${toast.kind === "error" ? "border-[#6b2c29] text-down" : "border-[#1d5a40] text-up"}` : "sr-only"}
+        className={toast ? `rounded-md border px-3 py-2 text-[13px] ${toast.kind === "error" ? "border-[#7f1d1d] text-down" : "border-[#065f46] text-up"}` : "sr-only"}
       >
         {toast?.text}
       </div>
-      <div className="grid grid-cols-2 gap-px">
+      <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           className={`btn ${side === "BUY" ? "btn-buy" : ""}`}
@@ -169,7 +169,7 @@ export default function OrderTicket({
             resetKey();
           }}
         >
-          Buy <kbd className="font-mono opacity-80">B</kbd>
+          Buy <kbd className="font-mono text-[11px] opacity-60">B</kbd>
         </button>
         <button
           type="button"
@@ -180,7 +180,7 @@ export default function OrderTicket({
             resetKey();
           }}
         >
-          Sell <kbd className="font-mono opacity-80">S</kbd>
+          Sell <kbd className="font-mono text-[11px] opacity-60">S</kbd>
         </button>
       </div>
       <div className="grid grid-cols-2 gap-2">
@@ -226,8 +226,8 @@ export default function OrderTicket({
         </div>
       </div>
       <div>
-        <div className="flex items-center justify-between">
-          <label className="lbl" htmlFor="ot-qty">
+        <div className="mb-1 flex items-center justify-between">
+          <label className="lbl mb-0" htmlFor="ot-qty">
             Quantity <span className="normal-case text-fg-faint">(Q)</span>
           </label>
           <div className="flex gap-1">
@@ -253,7 +253,7 @@ export default function OrderTicket({
         <input
           id="ot-qty"
           ref={qtyRef}
-          className="field num !text-left"
+          className="field num text-left"
           inputMode="numeric"
           value={qty}
           onChange={(e) => {
@@ -266,8 +266,8 @@ export default function OrderTicket({
       </div>
       {(type === "LIMIT" || type === "STOP_LIMIT") && (
         <div>
-          <div className="flex items-center justify-between">
-            <label className="lbl" htmlFor="ot-limit">
+          <div className="mb-1 flex items-center justify-between">
+            <label className="lbl mb-0" htmlFor="ot-limit">
               Limit price
             </label>
             <div className="flex gap-1">
@@ -290,7 +290,7 @@ export default function OrderTicket({
           </div>
           <input
             id="ot-limit"
-            className={`field num !text-left ${limitFlash ? "flash-up" : ""}`}
+            className={`field num text-left ${limitFlash ? "flash-up" : ""}`}
             inputMode="decimal"
             value={limit}
             onChange={(e) => {
@@ -304,8 +304,8 @@ export default function OrderTicket({
       )}
       {(type === "STOP_MARKET" || type === "STOP_LIMIT") && (
         <div>
-          <div className="flex items-center justify-between">
-            <label className="lbl" htmlFor="ot-stop">
+          <div className="mb-1 flex items-center justify-between">
+            <label className="lbl mb-0" htmlFor="ot-stop">
               Stop price
             </label>
             <div className="flex gap-1">
@@ -318,7 +318,7 @@ export default function OrderTicket({
           </div>
           <input
             id="ot-stop"
-            className="field num !text-left"
+            className="field num text-left"
             inputMode="decimal"
             value={stop}
             onChange={(e) => {
@@ -338,7 +338,7 @@ export default function OrderTicket({
           {account ? `${CURRENCY_SYMBOL[cur] ?? ""}${account.available.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}` : accessToken ? "…" : "sign in"}
         </dd>
       </dl>
-      <ActionButton className="!h-8" variant={side === "BUY" ? "buy" : "sell"} loading={pending} disabled={!instrument} type="submit">
+      <ActionButton className="h-10 text-[13px]" variant={side === "BUY" ? "buy" : "sell"} loading={pending} disabled={!instrument} type="submit">
         {pending ? "Submitting…" : `${side} ${instrument?.symbol ?? ""}`}
       </ActionButton>
     </form>

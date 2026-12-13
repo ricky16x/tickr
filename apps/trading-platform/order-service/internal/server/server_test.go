@@ -106,7 +106,7 @@ func (m *memOrderStore) EnqueueOutboxEvent(_ context.Context, _, _, _, _, _, _ s
 	return nil
 }
 
-func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStatus string, filledQty, remainingQty, avgPx, addNotional int64, reason, actor string) (domain.Order, error) {
+func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStatus string, filledQty, remainingQty, avgPx, cumNotional int64, reason, actor string) (domain.Order, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	ord, ok := m.orders[orderID]
@@ -123,7 +123,7 @@ func (m *memOrderStore) ApplyMatchingOutcome(_ context.Context, orderID, newStat
 		return domain.Order{}, apperrors.New(apperrors.CodeConflict, "invalid transition")
 	}
 	if filledQty > ord.FilledQuantity {
-		ord.CumulativeNotionalMinor += addNotional
+		ord.CumulativeNotionalMinor = max(ord.CumulativeNotionalMinor, cumNotional)
 	}
 	ord.Status = newStatus
 	ord.FilledQuantity = filledQty

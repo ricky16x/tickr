@@ -48,8 +48,8 @@ export default function WatchlistsPage() {
   }
 
   return (
-    <div className="flex min-h-full flex-col gap-px bg-line">
-      <div className="flex flex-wrap items-center gap-2 bg-surface px-2 py-1">
+    <div className="flex min-h-full flex-col gap-3 p-3">
+      <div className="toolbar">
         <Seg
           label="Watchlists"
           options={state.lists.map((l) => ({ value: l.id, label: l.name }))}
@@ -58,7 +58,7 @@ export default function WatchlistsPage() {
         />
         <form onSubmit={createList} className="flex gap-1">
           <input
-            className="field !w-40"
+            className="field w-40"
             placeholder="New list name"
             aria-label="New watchlist name"
             value={name}
@@ -86,7 +86,7 @@ export default function WatchlistsPage() {
               }
             }}
           >
-            <select className="field !w-48" aria-label="Add symbol" value={add} onChange={(e) => setAdd(e.target.value)}>
+            <select className="field w-48" aria-label="Add symbol" value={add} onChange={(e) => setAdd(e.target.value)}>
               <option value="">Add symbol…</option>
               {candidates.map((i) => (
                 <option key={i.id} value={i.symbol}>
@@ -107,7 +107,7 @@ export default function WatchlistsPage() {
           action={(i) => (
             <button
               type="button"
-              className="btn !h-5 !px-2"
+              className="btn btn-sm px-2"
               aria-label={`Remove ${i.symbol}`}
               onClick={() => update((l) => ({ ...l, symbols: l.symbols.filter((s) => s !== i.symbol) }))}
             >

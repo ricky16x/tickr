@@ -120,3 +120,12 @@ func TestAdminAuthLimiterBoundedEntries(t *testing.T) {
 		t.Fatalf("expected entries capped at %d, got %d", maxLimiterEntries, len(lim.entries))
 	}
 }
+
+func TestClaimsIsAdminAcceptsUserServiceRolesClaim(t *testing.T) {
+	if !(Claims{Roles: []string{"USER", "ADMIN"}}).IsAdmin() || !(Claims{Role: "admin"}).IsAdmin() {
+		t.Fatal("admin claims rejected")
+	}
+	if (Claims{Role: "trader", Roles: []string{"USER"}}).IsAdmin() {
+		t.Fatal("non-admin accepted")
+	}
+}

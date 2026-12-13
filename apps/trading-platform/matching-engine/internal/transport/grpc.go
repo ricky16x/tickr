@@ -204,8 +204,14 @@ func (s *GRPCServer) EvaluatePriceTick(ctx context.Context, req *matchingv1.Eval
 	if err != nil {
 		return nil, apperrors.ToGRPCError(err)
 	}
+	triggered := int32(0)
+	for _, ev := range res.Events {
+		if ev.EventType == matching.EventOrderTriggered {
+			triggered++
+		}
+	}
 	return &matchingv1.EvaluatePriceTickResponse{
-		TriggeredOrders: int32(len(res.Trades)),
+		TriggeredOrders: triggered,
 		Trades:          toProtoTrades(res.Trades),
 	}, nil
 }

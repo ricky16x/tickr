@@ -3,10 +3,10 @@
 export default function GlobalError({ error }: { error?: Error }) {
   return (
     <html lang="en">
-      <body style={{ margin: 0, background: "#090b0e", color: "#d7dee8", font: "12px system-ui, sans-serif" }}>
+      <body style={{ margin: 0, background: "#09090b", color: "#f4f4f5", font: "12px system-ui, sans-serif" }}>
         <div role="alert" style={{ maxWidth: 520, margin: "10vh auto", padding: 24 }}>
-          <h1 style={{ fontSize: 13, color: "#e5534b", margin: 0 }}>TICKR could not start</h1>
-          <p style={{ color: "#8591a3" }}>
+          <h1 style={{ fontSize: 13, color: "#f87171", margin: 0 }}>TICKR could not start</h1>
+          <p style={{ color: "#a1a1aa" }}>
             {error?.message ? `Error: ${error.message}. ` : ""}This usually means the app was updated while this tab was open.
           </p>
           <button

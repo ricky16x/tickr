@@ -128,8 +128,6 @@ describe("TradingTerminal", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /trading info/i })).not.toBeInTheDocument();
 
-    expect(screen.getByText("IST")).toBeInTheDocument();
-    expect(screen.getByText(/EST|EDT/)).toBeInTheDocument();
     const hlBar = screen.getByLabelText(/timeframe highs and lows/i);
     expect(hlBar).toHaveTextContent("1m");
     expect(hlBar).toHaveTextContent("1h");

@@ -123,7 +123,7 @@ func TestNotificationMappingDispatchIdempotencyAndRetry(t *testing.T) {
 	sender := &flakySender{}
 	proc := service.NewProcessor(st, pub, sender, sender, logger.New("notif-test", "info", io.Discard))
 
-	env, _ := events.NewEnvelope("matching.order.filled", "v1", "ord-1", "c1", "", "matching-engine", map[string]any{
+	env, _ := events.NewEnvelope("trading.orders.updated", "v1", "ord-1", "c1", "", "order-service", map[string]any{
 		"user_id":            "user-42",
 		"order_id":           "ord-1",
 		"instrument_id":      "NSE-SIM:TCS",
