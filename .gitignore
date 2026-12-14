@@ -30,6 +30,7 @@ file-share.zip
 # Technical report (LaTeX source, PDF output, and build artifacts)
 TICKR_Technical_Report.tex
 TICKR_Technical_Report.pdf
+report-assets/
 *.aux
 *.fdb_latexmk
 *.fls
