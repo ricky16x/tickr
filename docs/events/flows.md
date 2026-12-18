@@ -8,7 +8,7 @@ Topic/queue inventory is in [README.md](README.md); every message uses the envel
 
 | Topic | Producer (outbox) | Key | Consumers | Purpose |
 |-------|-------------------|-----|-----------|---------|
-| `market.price.ticks`, `market.quotes.updated`, `market.orderbook.updated`, `market.candles.generated` | `market-engine` | instrument | `market-data-api` (aggregators, Redis, gRPC stream), `matching-engine` (`market.price.ticks` for stop orders, `market.orderbook.updated` for the synthetic book) | live market data |
+| `market.price.ticks`, `market.quotes.updated`, `market.orderbook.updated`, `market.candles.generated` | `market-engine` | instrument | `market-data-api` (aggregators, Redis, gRPC stream), `matching-engine` (`market.price.ticks` only: each tick embeds its order `book`, applied before stop orders are evaluated) | live market data |
 | `market.scenario.changed`, `market.session.changed` | `market-engine` | exchange | `market-data-api` → gateway `/ws/v1/market` (`status`) | scenario / session transitions |
 | `trading.orders.accepted` / `.updated` / `.cancelled` | `order-service` (`order_outbox`) | order | `api-gateway` → `/ws/v1/orders`, `notification-service` | order lifecycle |
 | `trading.trades.executed` | `matching-engine` (`matching_outbox`) | instrument | `portfolio-service` (settlement), `api-gateway` → `/ws/v1/portfolio`, `notification-service` | fills |

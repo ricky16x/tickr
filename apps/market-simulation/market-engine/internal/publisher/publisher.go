@@ -46,9 +46,33 @@ func New(producer *kafka.Producer, cache *redis.Client, reg *metrics.Registry, l
 	}
 }
 
+// priceTickEvent is the market.price.ticks payload. It carries the order book generated with the
+// tick because Kafka does not order messages across topics: the matching engine must see the new
+// book no later than the price that triggers stop orders, or stops fill at stale quotes.
+type priceTickEvent struct {
+	sim.Tick
+	Book *sim.OrderBook `json:"book,omitempty"`
+}
+
+// priceTickEvents pairs every tick in batch with the order book of the same instrument.
+func priceTickEvents(batch sim.TickBatch) []priceTickEvent {
+	type instrumentKey struct{ exchangeID, symbol string }
+	books := make(map[instrumentKey]*sim.OrderBook, len(batch.OrderBooks))
+	for i := range batch.OrderBooks {
+		book := &batch.OrderBooks[i]
+		books[instrumentKey{book.ExchangeID, book.Symbol}] = book
+	}
+	out := make([]priceTickEvent, 0, len(batch.Ticks))
+	for _, tick := range batch.Ticks {
+		out = append(out, priceTickEvent{Tick: tick, Book: books[instrumentKey{tick.ExchangeID, tick.Symbol}]})
+	}
+	return out
+}
+
 // PublishBatch emits versioned Kafka events keyed by instrument ID and updates Redis caches.
 func (p *Publisher) PublishBatch(ctx context.Context, batch sim.TickBatch) {
-	for _, tick := range batch.Ticks {
+	for _, event := range priceTickEvents(batch) {
+		tick := event.Tick
 		if p.metrics != nil {
 			p.metrics.MarketTicks.WithLabelValues(tick.ExchangeID).Inc()
 		}
@@ -61,7 +85,7 @@ func (p *Publisher) PublishBatch(ctx context.Context, batch sim.TickBatch) {
 		}
 
 		if p.producer != nil {
-			p.publishEvent(ctx, TopicPriceTicks, tick.InstrumentID, tick.InstrumentID, tick)
+			p.publishEvent(ctx, TopicPriceTicks, tick.InstrumentID, tick.InstrumentID, event)
 			p.publishEvent(ctx, TopicQuotesUpdated, tick.InstrumentID, tick.InstrumentID, tick)
 		}
 	}

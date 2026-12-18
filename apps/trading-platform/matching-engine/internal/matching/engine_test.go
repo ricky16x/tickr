@@ -1,7 +1,9 @@
 package matching_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -531,4 +533,62 @@ func TestRestingBuyAndSellLimitsMatchWhenSyntheticBookCrosses(t *testing.T) {
 		t.Fatal("expected buy-lim-gap removed from resting book after fill")
 	}
 	assertInvariants(t, eng)
+}
+
+func TestPriceTickWithBookReplaysAndRollsBack(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	tick := func(id string, price, bid, ask int64) matching.Command {
+		return matching.Command{
+			CommandID: id, Type: matching.CmdPriceTick, LastPriceMinor: price, HasBook: true, Now: now,
+			SynBids: []orderbook.SyntheticLevel{{PriceMinor: bid, Quantity: 100}},
+			SynAsks: []orderbook.SyntheticLevel{{PriceMinor: ask, Quantity: 100}},
+		}
+	}
+	cmds := []matching.Command{
+		tick("t1", 48000, 48000, 48010),
+		{CommandID: "limit", Type: matching.CmdSubmit, OrderID: "limit", UserID: "u2", AccountID: "a2",
+			Side: orderbook.SideBuy, OrderType: orderbook.OrderTypeLimit, Quantity: 10, PriceMinor: 46000, Now: now},
+		{CommandID: "stop", Type: matching.CmdSubmit, OrderID: "stop", UserID: "u1", AccountID: "a1",
+			Side: orderbook.SideSell, OrderType: orderbook.OrderTypeStopMarket, Quantity: 50, StopPriceMinor: 47500, Now: now},
+		tick("t2", 48000, 47990, 48010), // same price, new book: still sequenced
+		tick("t3", 45600, 45590, 45610),
+	}
+
+	live, replayed := newTestEngine(), newTestEngine()
+	for i, cmd := range cmds {
+		before := live.ExportSnapshot()
+		_, undo := live.ApplyCommandWithUndo(cmd)
+		live.Rollback(undo)
+		if after := live.ExportSnapshot(); !reflect.DeepEqual(before, after) {
+			t.Fatalf("%s: rollback mismatch:\nbefore %+v\nafter  %+v", cmd.CommandID, before, after)
+		}
+		res := live.ApplyCommand(cmd)
+		if res.SequenceNumber != int64(i+1) {
+			t.Fatalf("%s: want sequence %d, got %d", cmd.CommandID, i+1, res.SequenceNumber)
+		}
+
+		// Recovery replays the command from its JSON form in matching_commands.
+		raw, err := json.Marshal(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored matching.Command
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if got := replayed.ApplyCommand(stored); !reflect.DeepEqual(res, got) {
+			t.Fatalf("%s: replay mismatch:\nlive   %+v\nreplay %+v", cmd.CommandID, res, got)
+		}
+
+		if cmd.CommandID == "t3" {
+			// The resting buy takes the new ask first, then the stop sells into the new bid.
+			if len(res.Trades) != 2 || res.Trades[0].PriceMinor != 45610 || res.Trades[1].PriceMinor != 45590 {
+				t.Fatalf("unexpected trades: %+v", res.Trades)
+			}
+			assertInvariants(t, live, res.OrderUpdates...)
+		}
+	}
+	if a, b := live.ExportSnapshot(), replayed.ExportSnapshot(); !reflect.DeepEqual(a, b) {
+		t.Fatalf("replayed state differs:\nlive   %+v\nreplay %+v", a, b)
+	}
 }
